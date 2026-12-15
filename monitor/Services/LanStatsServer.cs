@@ -126,7 +126,39 @@ public sealed class LanStatsServer : IDisposable
             if (freshTail.Count > 0) status.LogTail = freshTail;
         }
 
+        // Hydrate Artificial Analysis Intelligence Index scores from latest report if absent in status file
+        if (!status.BaseIntelligenceScore.HasValue || !status.CurrentIntelligenceScore.HasValue)
+        {
+            HydrateIntelligenceScores(status);
+        }
+
         return status;
+    }
+
+    private static void HydrateIntelligenceScores(TrainingStatus status)
+    {
+        const string intelPath = @"A:\qwen4-lora\reports\intelligence_latest.json";
+        try
+        {
+            if (!File.Exists(intelPath)) return;
+            using var doc = JsonDocument.Parse(File.ReadAllText(intelPath, Encoding.UTF8));
+            var root = doc.RootElement;
+            if (!status.BaseIntelligenceScore.HasValue && root.TryGetProperty("baseIntelligenceScore", out var b) && b.TryGetDouble(out var bv))
+                status.BaseIntelligenceScore = Math.Round(bv, 1);
+            if (!status.CurrentIntelligenceScore.HasValue && root.TryGetProperty("currentIntelligenceScore", out var c) && c.TryGetDouble(out var cv))
+                status.CurrentIntelligenceScore = Math.Round(cv, 1);
+            if (status.IntelligenceBreakdown == null && root.TryGetProperty("intelligenceBreakdown", out var br) && br.ValueKind == JsonValueKind.Object)
+            {
+                status.IntelligenceBreakdown = new IntelligenceBreakdown
+                {
+                    Coding = br.TryGetProperty("coding", out var c1) && c1.TryGetDouble(out var v1) ? Math.Round(v1, 1) : 0,
+                    KnowledgeWork = br.TryGetProperty("knowledgeWork", out var c2) && c2.TryGetDouble(out var v2) ? Math.Round(v2, 1) : 0,
+                    Science = br.TryGetProperty("science", out var c3) && c3.TryGetDouble(out var v3) ? Math.Round(v3, 1) : 0,
+                    General = br.TryGetProperty("general", out var c4) && c4.TryGetDouble(out var v4) ? Math.Round(v4, 1) : 0
+                };
+            }
+        }
+        catch { }
     }
 
     private static TrainingStatus ParseTrainingStatusTolerant(string raw)
@@ -236,6 +268,18 @@ public sealed class LanStatsServer : IDisposable
         s.DownloadGb = GetDbl("downloadGb") ?? 0;
         s.DownloadTotalGb = GetDbl("downloadTotalGb") ?? 0;
         s.BaselineScore = GetDbl("baselineScore");
+        s.BaseIntelligenceScore = GetDbl("baseIntelligenceScore");
+        s.CurrentIntelligenceScore = GetDbl("currentIntelligenceScore");
+        if (TryProp("intelligenceBreakdown", out var ib) && ib.ValueKind == JsonValueKind.Object)
+        {
+            s.IntelligenceBreakdown = new IntelligenceBreakdown
+            {
+                Coding = ib.TryGetProperty("coding", out var c1) && c1.TryGetDouble(out var v1) ? Math.Round(v1, 1) : 0,
+                KnowledgeWork = ib.TryGetProperty("knowledgeWork", out var c2) && c2.TryGetDouble(out var v2) ? Math.Round(v2, 1) : 0,
+                Science = ib.TryGetProperty("science", out var c3) && c3.TryGetDouble(out var v3) ? Math.Round(v3, 1) : 0,
+                General = ib.TryGetProperty("general", out var c4) && c4.TryGetDouble(out var v4) ? Math.Round(v4, 1) : 0
+            };
+        }
         s.LogTail = GetStrList("logTail");
         s.LastResult = GetStr("lastResult");
         s.LastScore = GetDbl("lastScore");

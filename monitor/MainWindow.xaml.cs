@@ -563,6 +563,38 @@ public partial class MainWindow : Window
             TrainKpiSpeed.Foreground = (Brush)FindResource("TextSecondary");
         }
 
+        // 4. INTELLIGENCE INDEX (AA-STYLE 0-100) KPI
+        if (ts.CurrentIntelligenceScore.HasValue)
+        {
+            double curI = ts.CurrentIntelligenceScore.Value;
+            TrainKpiIntel.Text = $"{curI:0.0}";
+            TrainKpiIntel.Foreground = curI >= 75 ? (Brush)FindResource("AccentGreen") : (Brush)FindResource("AccentBlue");
+            if (ts.BaseIntelligenceScore.HasValue)
+            {
+                double deltaI = curI - ts.BaseIntelligenceScore.Value;
+                string sign = deltaI >= 0 ? "+" : "";
+                TrainKpiIntelDelta.Text = $"{sign}{deltaI:0.0}";
+                TrainKpiIntelDelta.Foreground = deltaI > 0.05
+                    ? (Brush)FindResource("AccentGreen")
+                    : (deltaI < -0.05 ? (Brush)FindResource("AccentAmber") : (Brush)FindResource("TextSecondary"));
+            }
+            else
+            {
+                TrainKpiIntelDelta.Text = "";
+            }
+        }
+        else
+        {
+            TrainKpiIntel.Text = "—";
+            TrainKpiIntel.Foreground = (Brush)FindResource("TextSecondary");
+            TrainKpiIntelDelta.Text = "";
+        }
+        string baseIntelStr = ts.BaseIntelligenceScore.HasValue ? $"{ts.BaseIntelligenceScore.Value:0.0}" : "—";
+        string pillarStr = ts.IntelligenceBreakdown != null
+            ? $"C:{ts.IntelligenceBreakdown.Coding:0} W:{ts.IntelligenceBreakdown.KnowledgeWork:0} S:{ts.IntelligenceBreakdown.Science:0} G:{ts.IntelligenceBreakdown.General:0}"
+            : "4-pillar AA";
+        TrainKpiIntelSub.Text = $"Base {baseIntelStr}/100 • {pillarStr}";
+
         string lrStr = FormatLearningRate(ts.LearningRate);
         string gradStr = ts.GradNorm.HasValue ? $"{ts.GradNorm.Value:0.00}" : "—";
         TrainKpiSpeedSub.Text = $"LR {lrStr} • Grad {gradStr}";
@@ -781,9 +813,14 @@ public partial class MainWindow : Window
         string activeVer = string.IsNullOrWhiteSpace(ts.ActiveVersion) ? "base" : ts.ActiveVersion;
         string baseScoreStr = ts.BaselineScore.HasValue ? $"{ts.BaselineScore.Value:0.##}" : "—";
         string lastScoreStr = ts.LastScore.HasValue ? $"{ts.LastScore.Value:0.##}" : "—";
+        string baseIntelVal = ts.BaseIntelligenceScore.HasValue ? $"{ts.BaseIntelligenceScore.Value:0.0}" : "—";
+        string curIntelVal = ts.CurrentIntelligenceScore.HasValue ? $"{ts.CurrentIntelligenceScore.Value:0.0}" : "—";
+        string intelPillars = ts.IntelligenceBreakdown != null
+            ? $"Code {ts.IntelligenceBreakdown.Coding:0} • Work {ts.IntelligenceBreakdown.KnowledgeWork:0} • Sci {ts.IntelligenceBreakdown.Science:0} • Gen {ts.IntelligenceBreakdown.General:0}"
+            : "—";
         string lastResult = string.IsNullOrWhiteSpace(ts.LastResult) ? "—" : ts.LastResult.Replace("\r", " ").Replace("\n", " ");
 
-        string fp = $"{tState}|{baseModel}|{loraCfg}|{datasetStr}|{candidateVer}|{activeVer}|{baseScoreStr}|{lastScoreStr}|{lastResult}";
+        string fp = $"{tState}|{baseModel}|{loraCfg}|{datasetStr}|{candidateVer}|{activeVer}|{baseScoreStr}|{lastScoreStr}|{baseIntelVal}|{curIntelVal}|{intelPillars}|{lastResult}";
         if (fp == _lastRunDetailsFingerprint && RunDetailsPanel.Children.Count > 0) return;
         _lastRunDetailsFingerprint = fp;
 
@@ -825,11 +862,22 @@ public partial class MainWindow : Window
             _ => lastResult == "—" ? textSecondary : textPrimary
         };
 
+        string intelDisplay = (ts.BaseIntelligenceScore.HasValue && ts.CurrentIntelligenceScore.HasValue)
+            ? $"{baseIntelVal} → {curIntelVal} / 100 ({(ts.CurrentIntelligenceScore.Value - ts.BaseIntelligenceScore.Value >= 0 ? "+" : "")}{ts.CurrentIntelligenceScore.Value - ts.BaseIntelligenceScore.Value:0.0})"
+            : $"{baseIntelVal} → {curIntelVal} / 100";
+        Brush intelBrush = (ts.BaseIntelligenceScore.HasValue && ts.CurrentIntelligenceScore.HasValue)
+            ? ((ts.CurrentIntelligenceScore.Value - ts.BaseIntelligenceScore.Value) > 0.05
+                ? accentGreen
+                : ((ts.CurrentIntelligenceScore.Value - ts.BaseIntelligenceScore.Value) < -0.05 ? accentAmber : accentBlue))
+            : textSecondary;
+
         AddDetailRow("Base Model", baseModel, baseModel == "—" ? textSecondary : textPrimary, showDivider: true);
         AddDetailRow("LoRA Config", loraCfg, loraCfg == "—" ? textSecondary : textPrimary, showDivider: true);
         AddDetailRow("Dataset", datasetStr, datasetStr == "—" ? textSecondary : textPrimary, showDivider: true);
         AddDetailRow("Candidate Version", candidateVer, candidateVer == "—" ? textSecondary : accentPurple, showDivider: true);
         AddDetailRow("Active Live Model", activeVer, activeVer == "base" ? accentBlue : accentGreen, showDivider: true);
+        AddDetailRow("Intelligence (AA)", intelDisplay, intelBrush, showDivider: true);
+        AddDetailRow("AA Pillars (25% ea)", intelPillars, intelPillars == "—" ? textSecondary : textPrimary, showDivider: true);
         AddDetailRow("Probe Score", scoreDisplay, scoreBrush, showDivider: true);
         AddDetailRow("Last Result", lastResult, resultBrush, showDivider: false);
     }

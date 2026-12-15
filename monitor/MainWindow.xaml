@@ -283,8 +283,8 @@
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
 
-            <!-- Row 1: 4 Training KPI Hero Cards -->
-            <UniformGrid Grid.Row="0" Columns="4" Margin="0,0,0,12">
+            <!-- Row 1: 5 Training KPI Hero Cards -->
+            <UniformGrid Grid.Row="0" Columns="5" Margin="0,0,0,12">
                 <Border Style="{StaticResource CardStyle}" Margin="0,0,6,0">
                     <StackPanel>
                         <TextBlock Text="TRAINING LOSS" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
@@ -318,6 +318,20 @@
                             </StackPanel>
                         </Viewbox>
                         <TextBox x:Name="TrainKpiSpeedSub" Style="{StaticResource SelectableText}" Text="LR — • Grad —" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource CardStyle}" Margin="6,0,6,0">
+                    <StackPanel>
+                        <TextBlock Text="INTELLIGENCE (AA)" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
+                        <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left" Height="34" Margin="0,6,0,2">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom">
+                                <TextBox x:Name="TrainKpiIntel" Style="{StaticResource SelectableText}" Text="—" FontFamily="Consolas" FontSize="28" FontWeight="Bold" Foreground="{StaticResource AccentGreen}"/>
+                                <TextBlock x:Name="TrainKpiIntelUnit" Text="/100" FontSize="12" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Bottom" Margin="2,0,0,5"/>
+                                <TextBox x:Name="TrainKpiIntelDelta" Style="{StaticResource SelectableText}" Text="" FontFamily="Consolas" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" VerticalAlignment="Bottom" Margin="6,0,0,5"/>
+                            </StackPanel>
+                        </Viewbox>
+                        <TextBox x:Name="TrainKpiIntelSub" Style="{StaticResource SelectableText}" Text="Base —/100 • 4-pillar AA" FontFamily="Consolas" FontSize="10.5" Foreground="{StaticResource TextSecondary}"/>
                     </StackPanel>
                 </Border>
 

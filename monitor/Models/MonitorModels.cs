@@ -58,6 +58,14 @@ public sealed class ModeStat
     [JsonPropertyName("tokensSaved")] public long TokensSaved { get; set; }
 }
 
+public sealed class IntelligenceBreakdown
+{
+    [JsonPropertyName("coding")] public double Coding { get; set; }
+    [JsonPropertyName("knowledgeWork")] public double KnowledgeWork { get; set; }
+    [JsonPropertyName("science")] public double Science { get; set; }
+    [JsonPropertyName("general")] public double General { get; set; }
+}
+
 public sealed class TrainingStatus
 {
     [JsonPropertyName("state")] public string State { get; set; } = "idle";
@@ -92,6 +100,9 @@ public sealed class TrainingStatus
     [JsonPropertyName("downloadGb")] public double DownloadGb { get; set; }
     [JsonPropertyName("downloadTotalGb")] public double DownloadTotalGb { get; set; }
     [JsonPropertyName("baselineScore")] public double? BaselineScore { get; set; }
+    [JsonPropertyName("baseIntelligenceScore")] public double? BaseIntelligenceScore { get; set; }
+    [JsonPropertyName("currentIntelligenceScore")] public double? CurrentIntelligenceScore { get; set; }
+    [JsonPropertyName("intelligenceBreakdown")] public IntelligenceBreakdown? IntelligenceBreakdown { get; set; }
     [JsonPropertyName("logTail")] public List<string> LogTail { get; set; } = new();
     [JsonPropertyName("lastResult")] public string LastResult { get; set; } = "";
     [JsonPropertyName("lastScore")] public double? LastScore { get; set; }
