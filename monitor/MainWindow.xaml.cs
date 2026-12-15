@@ -1317,7 +1317,6 @@ public partial class MainWindow : Window
         var ts = s.TrainingStatus;
         var trainState = (ts?.State ?? "idle").Trim().ToLowerInvariant();
         bool isTraining = trainState == "running" || trainState == "evaluating";
-        bool untrackedGpuBusy = jobs.Count == 0 && !isTraining && s.Gpu.Available && s.Gpu.UtilizationPct >= 15;
 
         int taskCount = jobs.Count + (isTraining ? 1 : 0);
         if (taskCount > 0)
@@ -1327,24 +1326,19 @@ public partial class MainWindow : Window
                 : $"{taskCount} running";
             CurrentTasksBadge.Foreground = (Brush)FindResource(isTraining ? "AccentBlue" : "AccentGreen");
         }
-        else if (untrackedGpuBusy)
-        {
-            CurrentTasksBadge.Text = $"GPU {s.Gpu.UtilizationPct}% (external)";
-            CurrentTasksBadge.Foreground = (Brush)FindResource("AccentAmber");
-        }
         else
         {
             CurrentTasksBadge.Text = "Idle";
             CurrentTasksBadge.Foreground = (Brush)FindResource("TextSecondary");
         }
 
-        string activeFp = $"{trainState}|{ts?.Stage}|{ts?.ElapsedSec}|{untrackedGpuBusy}|{s.Gpu.UtilizationPct}|" +
+        string activeFp = $"{trainState}|{ts?.Stage}|{ts?.ElapsedSec}|{(isTraining ? s.Gpu.UtilizationPct : 0)}|" +
             string.Join(";", jobs.Select(j => $"{j.JobId}:{j.LiveTps:0.0}:{j.ElapsedSec}:{j.Summary}"));
         if (activeFp == _lastActiveTasksFingerprint && ActiveTasksPanel.Children.Count > 0) return;
         _lastActiveTasksFingerprint = activeFp;
 
         ActiveTasksPanel.Children.Clear();
-        if (taskCount == 0 && !untrackedGpuBusy)
+        if (taskCount == 0)
         {
             ActiveTasksPanel.Children.Add(CreateSelectableBox(
                 $"All {Math.Max(1, s.MaxSlots)} local worker slots are idle.",
@@ -1422,36 +1416,6 @@ public partial class MainWindow : Window
                 tooltip: labelText));
             card.Child = top;
             ActiveTasksPanel.Children.Add(card);
-        }
-
-        if (untrackedGpuBusy)
-        {
-            string modelHint = s.LoadedModels.FirstOrDefault()?.Name ?? "ServerPC GPU";
-            var gCard = new Border
-            {
-                Background = (Brush)FindResource("BgCardAlt"),
-                BorderBrush = (Brush)FindResource("AccentAmber"),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(7),
-                Padding = new Thickness(10, 6, 10, 6),
-                Margin = new Thickness(0, 0, 0, 5)
-            };
-            var gTop = new DockPanel();
-            var gRight = CreateSelectableBox(
-                $"GPU {s.Gpu.UtilizationPct}% • {s.Gpu.VramUsedMb / 1024.0:0.0}GB VRAM",
-                (Brush)FindResource("AccentAmber"),
-                11,
-                fontFamily: new FontFamily("Consolas"),
-                hAlign: HorizontalAlignment.Right,
-                margin: new Thickness(10, 0, 0, 0));
-            DockPanel.SetDock(gRight, Dock.Right);
-            gTop.Children.Add(gRight);
-            gTop.Children.Add(CreateSelectableBox(
-                $"GPU ACTIVE • {modelHint}  —  Direct / untracked GPU workload running",
-                (Brush)FindResource("AccentAmber"),
-                12));
-            gCard.Child = gTop;
-            ActiveTasksPanel.Children.Add(gCard);
         }
     }
 
