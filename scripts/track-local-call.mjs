@@ -11,22 +11,38 @@ process.stdin.on("data", (c) => (raw += c));
 process.stdin.on("end", () => {
   try {
     const payload = JSON.parse(raw || "{}");
-    const toolName = String(
-      payload.toolCall?.name ||
-      payload.toolCall?.toolName ||
-      payload.toolCall?.args?.toolName ||
-      payload.toolCall?.args?.name ||
-      payload.tool_name ||
-      ""
-    );
+    const rawToolName = String(payload.toolCall?.name || payload.tool_name || "");
     const args = payload.toolCall?.args || payload.tool_input || payload.input || {};
     const cmdLine = String(args.CommandLine || args.command || "");
-    const hay = `${toolName} ${cmdLine} ${raw.slice(0, 2000)}`;
+    const isShellTool = /^(run_command|Shell)$/i.test(rawToolName);
 
-    const isLocalMcp = /local_(aide|skeleton|repomap|search|diff|git|run_triage|compact|swarm|agent_start|agent_status|agent_wait)/i.test(hay);
-    const isLocalLlm = /local_(aide|search|diff|git|run_triage|compact|swarm|agent_start)/i.test(hay);
-    const isLocalPs1 = /local-aide\.ps1|local-git\.mjs/i.test(cmdLine);
-    if (!isLocalMcp && !isLocalPs1) process.exit(0);
+    let isLocalMcp = false;
+    let isLocalLlm = false;
+    let isLocalSwarm = false;
+    let isLocalAgents = false;
+    let isLocalCli = false;
+
+    if (isShellTool) {
+      // Shell commands ONLY count when actually invoking local-aide.ps1 or local-git.mjs,
+      // never when a command merely mentions "local_aide" in a file path or argument.
+      isLocalCli = /(?:^|[\s"'\\/])(local-aide\.ps1|local-git\.mjs)\b/i.test(cmdLine);
+    } else {
+      const mcpTarget = [
+        rawToolName,
+        payload.toolCall?.toolName,
+        payload.mcp_tool_name,
+        args.toolName,
+        args.name,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      isLocalMcp = /(?:^|[^a-z0-9_])local_(aide|skeleton|repomap|search|diff|git|run_triage|compact|swarm|agent_start|agent_status|agent_wait)(?:$|[^a-z0-9_])/i.test(mcpTarget);
+      isLocalLlm = /(?:^|[^a-z0-9_])local_(aide|search|diff|git|run_triage|compact|swarm|agent_start)(?:$|[^a-z0-9_])/i.test(mcpTarget);
+      isLocalSwarm = /(?:^|[^a-z0-9_])local_swarm(?:$|[^a-z0-9_])/i.test(mcpTarget);
+      isLocalAgents = /(?:^|[^a-z0-9_])local_agent_start(?:$|[^a-z0-9_])/i.test(mcpTarget);
+    }
+
+    if (!isLocalMcp && !isLocalCli) process.exit(0);
 
     const convRaw = String(payload.conversationId || payload.conversation_id || payload.session_id || "");
     if (!convRaw) process.exit(0);
@@ -35,13 +51,13 @@ process.stdin.on("end", () => {
     mkdirSync(SESSIONS_DIR, { recursive: true });
     const now = new Date().toISOString();
     writeFileSync(join(SESSIONS_DIR, `${convKey}.call`), now, "utf8");
-    if (isLocalLlm || isLocalPs1) {
+    if (isLocalLlm || isLocalCli) {
       writeFileSync(join(SESSIONS_DIR, `${convKey}.llm`), now, "utf8");
     }
-    if (/local_swarm/i.test(hay)) {
+    if (isLocalSwarm) {
       writeFileSync(join(SESSIONS_DIR, `${convKey}.swarm`), now, "utf8");
     }
-    if (/local_agent_start/i.test(hay)) {
+    if (isLocalAgents) {
       writeFileSync(join(SESSIONS_DIR, `${convKey}.agents`), now, "utf8");
     }
   } catch {}
