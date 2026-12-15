@@ -1481,11 +1481,11 @@ public partial class MainWindow : Window
                 : ev.Ts;
 
             var row = new Grid { Margin = new Thickness(0, 0, 0, 6) };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(68) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(66) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(76) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(70) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(88) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(68) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(62) });
 
             var badge = new Border
             {
@@ -1512,12 +1512,20 @@ public partial class MainWindow : Window
                 tooltip: sumText);
             Grid.SetColumn(sum, 1);
 
+            long savedTok = Math.Max(0, ev.PromptTokens + ev.CompletionTokens);
+            string savedText = savedTok > 0 ? $"+{FormatCount(savedTok)} saved" : "0 saved";
+            string savedTip = ev.CacheHit
+                ? $"Saved {savedTok:N0} cloud tokens (exact cache hit)"
+                : (string.Equals(ev.Model, "zero-llm-parser", StringComparison.OrdinalIgnoreCase)
+                    ? $"Saved {savedTok:N0} cloud tokens (zero-LLM local outline)"
+                    : $"Saved {savedTok:N0} cloud tokens ({ev.PromptTokens:N0} prompt + {ev.CompletionTokens:N0} output)");
             var toks = CreateSelectableBox(
-                $"{FormatCount(ev.PromptTokens + ev.CompletionTokens)} tok",
-                (Brush)FindResource("TextSecondary"),
+                savedText,
+                savedTok > 0 ? (Brush)FindResource("AccentPurple") : (Brush)FindResource("TextSecondary"),
                 11,
                 fontFamily: mono,
-                hAlign: HorizontalAlignment.Right);
+                hAlign: HorizontalAlignment.Right,
+                tooltip: savedTip);
             Grid.SetColumn(toks, 2);
 
             var spd = CreateSelectableBox(
