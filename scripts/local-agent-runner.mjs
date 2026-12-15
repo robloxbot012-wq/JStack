@@ -686,7 +686,7 @@ export async function runAgentJob(jobFile) {
         `Workspace root: ${resolve(state.workspace)}`,
         `Owned paths you may write/edit: ${owns.length ? owns.join(", ") : "(read-only — no write paths owned)"}`,
         `Allowed run_command prefixes: ${allowList.join(", ")}`,
-        `Rules: Inspect files using tools, make minimal surgical edits ONLY to owned paths, verify with run_command when appropriate, then call finish(summary) as soon as the task is complete.`,
+        `Rules: You are built to handle long, tedious, multi-file tasks thoroughly with 0 cloud tokens. Inspect files using tools, make complete edits ONLY to owned paths, verify with an allowed run_command when appropriate, never repeat a blocked or empty tool call more than twice, and call finish(summary) as soon as the task is complete.`,
       ].join("\n"),
     },
     { role: "user", content: String(state.prompt || "") },
@@ -695,6 +695,8 @@ export async function runAgentJob(jobFile) {
   let totalPromptTok = 0;
   let totalCompTok = 0;
   let lastTps = 0;
+  let lastFailSig = "";
+  let repeatFailCount = 0;
   const ctx = { workspace: state.workspace, owns, allowList, filesChanged: state.filesChanged };
 
   try {
@@ -792,7 +794,25 @@ export async function runAgentJob(jobFile) {
           break;
         }
 
-        messages.push({ role: "tool", content: String(result) });
+        let toolOut = String(result);
+        const isEmptyOrErr =
+          /^(Error:|Disallowed|Command not allowed|No matches|\(no matches\)|\[\])/i.test(toolOut.trim()) ||
+          toolOut.trim().length === 0;
+        const failSig = `${fnName}:${JSON.stringify(fnArgs).slice(0, 120)}`;
+        if (isEmptyOrErr) {
+          repeatFailCount = failSig === lastFailSig ? repeatFailCount + 1 : repeatFailCount + 1;
+          lastFailSig = failSig;
+          if (repeatFailCount >= 3) {
+            toolOut +=
+              "\n\n[LOOP-BREAKER] Multiple consecutive tool calls failed, were disallowed, or returned empty results. STOP retrying this lookup/command. Proceed directly with editing your owned files using the information you have, or call finish(summary) immediately if your file changes are already complete.";
+            repeatFailCount = 0;
+          }
+        } else {
+          repeatFailCount = 0;
+          lastFailSig = "";
+        }
+
+        messages.push({ role: "tool", content: toolOut });
       }
       if (finished) break;
 

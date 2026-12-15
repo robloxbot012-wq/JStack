@@ -14,6 +14,8 @@ const CONFIG_PATH = join(ROOT_DIR, "swarm-config.json");
 
 const MAX_AGE_MS = 30 * 60 * 1000;
 const OPTOUT_TTL_MS = 2 * 60 * 60 * 1000;
+const TEDIOUS_LOCAL_RX = /\b(docs?|readme|unit[\s-]?tests?|boilerplate|crud|bulk[\s-]?rename|comments?|docstrings?|formatting|lint[\s-]?cleanup|migrat|config|schema|repetitive|changelog)\b/i;
+const COMPLEX_CLOUD_RX = /\b(architect|race[\s-]?condition|oom|kernel|ssh|live[\s-]?debug|security[\s-]?audit|deadlock|compil|gpu[\s-]?driver|deploy|tunnel|investigat|root[\s-]?cause|diagnos)\b/i;
 
 const platformIdx = process.argv.indexOf("--platform");
 const platform = platformIdx >= 0 ? process.argv[platformIdx + 1] : "antigravity";
@@ -202,8 +204,20 @@ process.stdin.on("end", async () => {
       if (!hasLocalAgents) {
         if (await isOllamaReachable()) {
           return deny(
-            "Blocked cloud swarm worker: Call local_agent_start(tasks=[...]) FIRST to spawn up to 3 real tool-calling local qwen4 agents (local-1..3) with 0 cloud tokens before adding cloud workers. Assign each local agent an owns[] path list and workspace, then spawn cloud workers for the remaining tasks."
+            "Blocked cloud swarm worker: Stage 1 requires spawning the first 3 sub-agents as real local qwen4 agents via local_agent_start(tasks=[...]) FIRST. Assign them the LONG, TEDIOUS, EASY, token-heavy tasks (boilerplate, docs, tests, repetitive multi-file edits—never 5-second throwaway chores), then use dynamic routing for remaining tasks."
           );
+        }
+      } else {
+        // Stage 2: Dynamic routing after the first 3 local sub-agents — always keep long/tedious/easy tasks on local qwen4
+        const briefText = String(args.brief || args.prompt || args.description || "");
+        const workerName = String(args.name || "");
+        const isInfraRole = /^(monitor|narrator|verifier|reviewer)(-\d+)?$/i.test(workerName);
+        if (!isInfraRole && briefText && TEDIOUS_LOCAL_RX.test(briefText) && !COMPLEX_CLOUD_RX.test(briefText)) {
+          if (await isOllamaReachable()) {
+            return deny(
+              "Dynamic routing -> LOCAL qwen4: This task looks like a long/tedious/easy high-token task (docs, boilerplate, tests, formatting, config/schema, repetitive edits). Always route these to local_agent_start(tasks=[...]) or local_aide so cloud workers stay reserved for complex architecture, debugging, and high-judgment tasks."
+            );
+          }
         }
       }
     }

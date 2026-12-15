@@ -6,7 +6,7 @@ import { STATE_DIR } from "./runtime-config.mjs";
 import { getLocalAiDisabledReason } from "./training-guard.mjs";
 
 const LISTEN_HOST = process.env.LOCAL_AIDE_GATEWAY_HOST || "127.0.0.1";
-const LISTEN_PORT = Number(process.env.LOCAL_AIDE_GATEWAY_PORT || 11436);
+const LISTEN_PORT = Number(process.env.LOCAL_AIDE_GATEWAY_PORT || 11437);
 const OLLAMA_HOST = process.env.LOCAL_AIDE_OLLAMA_HOST || "127.0.0.1";
 const OLLAMA_PORT = Number(process.env.LOCAL_AIDE_OLLAMA_PORT || 11434);
 const MONITOR_HOST = process.env.LOCAL_AIDE_MONITOR_HOST || "192.168.137.1";

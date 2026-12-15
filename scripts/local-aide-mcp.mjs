@@ -356,7 +356,7 @@ const TOOLS = [
   {
     name: "local_agent_start",
     description:
-      "MANDATORY /swarm first step: Spawns up to 3 real tool-calling local qwen4-35b-a3b:iq4xs agents (local-1..3) that can list, read, search, edit owned files, and run allow-listed build/test commands with 0 cloud tokens. Returns job IDs immediately. Must be called BEFORE swarm{action:'add'} or Task subagents.",
+      "MANDATORY /swarm Stage 1 & Dynamic Routing target: Spawns up to 3 real tool-calling local qwen4-35b-a3b:iq4xs agents (local-1..3, up to 60 steps each) with 0 cloud tokens. ALWAYS assign the first 3 sub-agents to the LONG, TEDIOUS, EASY, high-token-volume tasks (boilerplate, multi-file edits, unit tests, docs, migrations, refactors—NOT quick 5-second chores), and dynamically route any additional tedious/easy tasks back to local agents as slots free up.",
     inputSchema: {
       type: "object",
       properties: {

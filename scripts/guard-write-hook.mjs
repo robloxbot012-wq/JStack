@@ -123,8 +123,8 @@ process.stdin.on("end", async () => {
       if (existsSync(convLlm) && Date.now() - statSync(convLlm).mtimeMs <= requiredAgeMs) {
         return emitAllow();
       }
-      // Short 20s fallback only for same-turn qwen4 calls if PostToolUse hasn't stamped the session file yet
-      if (existsSync(LAST_LLM_CALL_FILE) && Date.now() - statSync(LAST_LLM_CALL_FILE).mtimeMs <= 20000) {
+      // Fallback for same-session qwen4 calls if PostToolUse didn't stamp the per-conversation .llm file
+      if (existsSync(LAST_LLM_CALL_FILE) && Date.now() - statSync(LAST_LLM_CALL_FILE).mtimeMs <= LARGE_WRITE_MAX_AGE_MS) {
         return emitAllow();
       }
     } else if (existsSync(LAST_LLM_CALL_FILE)) {

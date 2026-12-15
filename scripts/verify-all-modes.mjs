@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { httpRequestJson } from "./runtime-config.mjs";
 import { runLocalAide } from "./local-aide-client.mjs";
 
@@ -119,6 +120,72 @@ async function main() {
   const trainHook = runHook("guard-write-hook.mjs", ["--platform", "antigravity"], { conversationId: "t-lock", toolCall: { name: "write_file", args: { Path: "C:\\temp\\a.ts" } } }, { LOCAL_AIDE_FORCE_TRAINING: "1" });
   assert.equal(trainHook.decision, "allow", "Hooks must allow during training");
   console.log("PASS 5: Training & Quiet-Hours lockout verified");
+
+  // 6. Guard-write-hook.mjs large-write and non-guard script checks
+  const testConvId = "test-conv-6";
+  const testSessionDir = join(__dirname, "..", "state", "sessions");
+  const testLlmFile = join(testSessionDir, `${testConvId}.llm`);
+  const testNonGuardFile = join(__dirname, "new-tool.mjs");
+  const testGuardFile = join(__dirname, "guard-write-hook.mjs");
+
+  try {
+    // Ensure sessions directory exists
+    if (!existsSync(testSessionDir)) {
+      mkdirSync(testSessionDir, { recursive: true });
+    }
+
+    // Create a dummy .llm file with 3-minute-old mtime
+    writeFileSync(testLlmFile, "test", "utf8");
+    const threeMinutesAgo = new Date(Date.now() - 3 * 60 * 1000);
+    utimesSync(testLlmFile, threeMinutesAgo, threeMinutesAgo);
+
+    // (a) Deny 80-line write_file when .llm is 3 minutes old
+    const largeContent = Array(80).fill("line").join("\n");
+    const denyLarge = runHook("guard-write-hook.mjs", ["--platform", "antigravity"], {
+      conversationId: testConvId,
+      toolCall: { name: "write_file", args: { Path: "C:\\temp\\large.ts", Content: largeContent } },
+    });
+    assert.equal(denyLarge.decision, "deny", "80-line write must be denied with 3-minute-old .llm");
+
+    // (a) Allow 10-line write_file with same 3-minute-old .llm
+    const smallContent = Array(10).fill("line").join("\n");
+    const allowSmall = runHook("guard-write-hook.mjs", ["--platform", "antigravity"], {
+      conversationId: testConvId,
+      toolCall: { name: "write_file", args: { Path: "C:\\temp\\small.ts", Content: smallContent } },
+    });
+    assert.equal(allowSmall.decision, "allow", "10-line write must be allowed with 3-minute-old .llm");
+
+    // (a) Allow 80-line write_file when .llm is fresh
+    const freshTime = new Date();
+    utimesSync(testLlmFile, freshTime, freshTime);
+    const allowLargeFresh = runHook("guard-write-hook.mjs", ["--platform", "antigravity"], {
+      conversationId: testConvId,
+      toolCall: { name: "write_file", args: { Path: "C:\\temp\\large.ts", Content: largeContent } },
+    });
+    assert.equal(allowLargeFresh.decision, "allow", "80-line write must be allowed with fresh .llm");
+
+    // (b) Deny writing a non-guard script inside local-aide/scripts/new-tool.mjs without .llm
+    rmSync(testLlmFile, { force: true });
+    const denyNonGuard = runHook("guard-write-hook.mjs", ["--platform", "antigravity"], {
+      conversationId: testConvId,
+      toolCall: { name: "write_file", args: { Path: testNonGuardFile, Content: "console.log('test');" } },
+    });
+    assert.equal(denyNonGuard.decision, "deny", "Non-guard script write must be denied without .llm");
+
+    // (b) Allow guard-write-hook.mjs itself
+    const allowGuard = runHook("guard-write-hook.mjs", ["--platform", "antigravity"], {
+      conversationId: testConvId,
+      toolCall: { name: "write_file", args: { Path: testGuardFile, Content: "// guard" } },
+    });
+    assert.equal(allowGuard.decision, "allow", "Guard script write must be allowed");
+
+    console.log("PASS 6: Guard-write-hook large-write and non-guard script checks verified");
+  } finally {
+    // Clean up temporary test session files
+    try {
+      rmSync(testLlmFile, { force: true });
+    } catch {}
+  }
 
   console.log("ALL_MODES_VERIFIED_OK");
 }
