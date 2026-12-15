@@ -382,6 +382,7 @@ function Write-UsageLog([string]$Mode, [int]$PromptBytes, [int]$ReplyBytes) {
         Add-Content -Path (Join-Path $dir 'usage.log') -Value $line -Encoding utf8
         if ($env:LOCAL_AIDE_BACKGROUND -ne '1') {
             Set-Content -Path (Join-Path $dir 'last-call.txt') -Value $now.ToString('o') -Encoding utf8 -NoNewline
+            Set-Content -Path (Join-Path $dir 'last-llm-call.txt') -Value $now.ToString('o') -Encoding utf8 -NoNewline
         }
     } catch { }
 }

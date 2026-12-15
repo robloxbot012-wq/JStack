@@ -102,7 +102,7 @@ function inQuietHours() {
 }
 
 function isOptOutText(text) {
-  return /(^|\s)\/local-aide(\b|[\s,.;:!?]|$)/i.test(String(text || ""));
+  return /^\s*\/local-aide(\b|[\s,.;:!?]|$)/i.test(String(text || ""));
 }
 
 function checkOptout(payload) {

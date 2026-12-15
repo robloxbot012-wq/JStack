@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { dirname, extname, join, relative, resolve } from "node:path";
@@ -306,6 +306,30 @@ const TOOLS = [
         repoDir: { type: "string", description: "Git repository directory." },
         staged: { type: "boolean", description: "If true, inspect staged changes (--staged)." },
         prompt: { type: "string", description: "Optional review/commit-message instructions." },
+      },
+    },
+  },
+  {
+    name: "local_git",
+    description:
+      "MANDATORY zero-cloud-token git commit/push handler: Stages changes, uses qwen4-35b-a3b:iq4xs to draft a concise commit message from the staged diff, commits, and pushes to GitHub/remote.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        repoDir: { type: "string", description: "Git repository directory (defaults to workspace)." },
+        action: {
+          type: "string",
+          enum: ["commit_and_push", "commit", "push", "status"],
+          description: "Git operation to perform (default: commit_and_push).",
+        },
+        message: { type: "string", description: "Optional explicit commit message; if omitted, qwen4 drafts one from the staged diff." },
+        files: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional specific file paths to stage (defaults to all changes via git add -A).",
+        },
+        remote: { type: "string", description: "Git remote name (default: origin)." },
+        branch: { type: "string", description: "Git branch/refspec to push (default: HEAD)." },
       },
     },
   },
@@ -685,6 +709,86 @@ rl.on("line", async (line) => {
           writeFileSync(LAST_CALL_FILE, now, "utf8");
         } catch {}
         send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: results.join("\n\n") }], isError: false } });
+        return;
+      }
+
+      if (name === "local_git") {
+        const disabled = await getLocalAiDisabledReason();
+        if (disabled) {
+          send({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [{ type: "text", text: `Local AI disabled (${disabled}). Local models cannot be used and are not required right now—run git directly on the cloud model.` }],
+              isError: true,
+            },
+          });
+          return;
+        }
+        const repoDir = String(a.repoDir || defaultWorkspace());
+        const action = String(a.action || "commit_and_push").toLowerCase();
+        const remote = String(a.remote || "origin").trim() || "origin";
+        const branch = String(a.branch || "HEAD").trim() || "HEAD";
+        const files = Array.isArray(a.files) ? a.files.map(String).filter(Boolean) : [];
+        const runGit = (gitArgs) =>
+          execFileSync("git", ["-C", repoDir, ...gitArgs], {
+            encoding: "utf8",
+            windowsHide: true,
+            timeout: 60000,
+          }).trim();
+
+        if (action === "status") {
+          const st = runGit(["status", "--short"]);
+          const head = runGit(["log", "-n", "3", "--oneline"]);
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `STATUS:\n${st || "(clean)"}\n\nRECENT:\n${head}` }], isError: false } });
+          return;
+        }
+
+        const outLines = [];
+        if (action === "commit" || action === "commit_and_push") {
+          if (files.length > 0) {
+            runGit(["add", "--", ...files]);
+          } else {
+            runGit(["add", "-A"]);
+          }
+          const stagedList = runGit(["diff", "--staged", "--name-only"]);
+          if (!stagedList) {
+            outLines.push("Nothing staged to commit.");
+          } else {
+            let commitMsg = String(a.message || "").trim();
+            if (!commitMsg) {
+              const draft = await runPsJson({
+                gitDiff: true,
+                repoDir,
+                staged: true,
+                prompt:
+                  "Write ONLY a single concise imperative git commit subject line (<=72 characters, no quotes, no markdown, no code fences, no body) summarizing these staged changes.",
+              });
+              if (!draft.isError && draft.text) {
+                commitMsg = draft.text.split(/\r?\n/)[0].replace(/^["'`]+|["'`]+$/g, "").trim().slice(0, 72);
+              }
+              if (!commitMsg) commitMsg = "Update project files";
+            }
+            const commitOut = runGit(["commit", "-m", commitMsg]);
+            outLines.push(`COMMITTED: ${commitMsg}`);
+            outLines.push(commitOut.split(/\r?\n/)[0] || "");
+          }
+        }
+
+        if (action === "push" || action === "commit_and_push") {
+          const pushOut = runGit(["push", remote, branch]);
+          outLines.push(`PUSHED: ${remote} ${branch}${pushOut ? ` (${pushOut})` : ""}`);
+        }
+
+        const head = runGit(["log", "-n", "1", "--oneline"]);
+        outLines.push(`HEAD: ${head}`);
+        try {
+          mkdirSync(STATE_DIR, { recursive: true });
+          const now = new Date().toISOString();
+          writeFileSync(LAST_CALL_FILE, now, "utf8");
+          writeFileSync(join(STATE_DIR, "last-llm-call.txt"), now, "utf8");
+        } catch {}
+        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: outLines.filter(Boolean).join("\n") }], isError: false } });
         return;
       }
 

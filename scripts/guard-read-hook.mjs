@@ -8,6 +8,8 @@ const ROOT_DIR = resolve(__dirname, "..");
 const STATE_DIR = join(ROOT_DIR, "state");
 const OPTOUT_DIR = join(STATE_DIR, "optout");
 const LAST_CALL_FILE = join(STATE_DIR, "last-call.txt");
+const LAST_LLM_CALL_FILE = join(STATE_DIR, "last-llm-call.txt");
+const SESSIONS_DIR = join(STATE_DIR, "sessions");
 
 const MAX_FULL_LINES = 150;
 const MAX_RANGE_LINES = 120;
@@ -35,7 +37,7 @@ function inQuietHours() {
 }
 
 function isOptOutText(text) {
-  return /(^|\s)\/local-aide(\b|[\s,.;:!?]|$)/i.test(String(text || ""));
+  return /^\s*\/local-aide(\b|[\s,.;:!?]|$)/i.test(String(text || ""));
 }
 
 function getOptoutKey(payload) {
@@ -111,16 +113,71 @@ process.stdin.on("end", async () => {
     const endLine = Number(args.EndLine ?? args.end_line_one_indexed ?? 0);
     const limit = Number(args.limit ?? 0);
 
-    if (startLine > 0 && endLine >= startLine && endLine - startLine + 1 <= MAX_RANGE_LINES) {
-      return emitAllow();
-    }
-    if (limit > 0 && limit <= MAX_RANGE_LINES) {
+    const isNarrowRange =
+      (startLine > 0 && endLine >= startLine && endLine - startLine + 1 <= MAX_RANGE_LINES) ||
+      (limit > 0 && limit <= MAX_RANGE_LINES);
+
+    // Allow internal config/hook files unconditionally on narrow reads
+    const normPath = filePath.replace(/\\/g, "/");
+    const isInternalFile = /^([a-z]:)?\/users\/[^/]+\/(local-aide|\.gemini|\.cursor)\//i.test(normPath);
+
+    if (isNarrowRange) {
+      if (isInternalFile) return emitAllow();
+      const convRaw = String(payload.conversationId || payload.conversation_id || payload.session_id || "");
+      const convKey = convRaw ? convRaw.replace(/[^a-zA-Z0-9_-]/g, "_") : "";
+      const hasLlm =
+        (convKey && existsSync(join(SESSIONS_DIR, `${convKey}.llm`)) && Date.now() - statSync(join(SESSIONS_DIR, `${convKey}.llm`)).mtimeMs <= LAST_CALL_TTL_MS) ||
+        (existsSync(LAST_LLM_CALL_FILE) && Date.now() - statSync(LAST_LLM_CALL_FILE).mtimeMs <= 20000);
+      if (hasLlm || !convKey) return emitAllow();
+
+      // Anti-chunked-read evasion: cap narrow reads before calling qwen4 (max 2 total, max 1 per >150-line file)
+      let lineCount = 0;
+      try {
+        if (st.size <= 5 * 1024 * 1024) {
+          lineCount = readFileSync(filePath, "utf8").replace(/\r?\n$/, "").split(/\r?\n/).length;
+        } else {
+          lineCount = MAX_FULL_LINES + 1;
+        }
+      } catch {}
+      if (lineCount <= MAX_FULL_LINES) return emitAllow();
+
+      const trackerPath = join(SESSIONS_DIR, `${convKey}.reads.json`);
+      let tracker = { count: 0, files: {}, updatedAt: Date.now() };
+      try {
+        if (existsSync(trackerPath)) {
+          const parsed = JSON.parse(readFileSync(trackerPath, "utf8"));
+          if (parsed && Date.now() - Number(parsed.updatedAt || 0) <= LAST_CALL_TTL_MS) {
+            tracker = { count: Number(parsed.count || 0), files: parsed.files || {}, updatedAt: Date.now() };
+          }
+        }
+      } catch {}
+
+      const fileKey = normPath.toLowerCase();
+      const prevForFile = Number(tracker.files[fileKey] || 0);
+      if (prevForFile >= 1 || tracker.count >= 2) {
+        return emitDeny(
+          `Blocked chunked read_file evasion (${tracker.count} narrow reads without calling qwen4 yet; "${filePath}" has ${lineCount} lines). Call local_aide(files=["${filePath}"], prompt="...") to analyze/summarize these files on ServerPC qwen4-35b-a3b:iq4xs with zero cloud tokens first, then perform targeted surgical reads.`
+        );
+      }
+      tracker.count += 1;
+      tracker.files[fileKey] = prevForFile + 1;
+      tracker.updatedAt = Date.now();
+      try {
+        mkdirSync(SESSIONS_DIR, { recursive: true });
+        writeFileSync(trackerPath, JSON.stringify(tracker), "utf8");
+      } catch {}
       return emitAllow();
     }
 
-    // Cursor preToolUse strips offset/limit from Read: allow once local_skeleton/local_aide was called recently
-    if (platform === "cursor" && startLine === 0 && endLine === 0 && limit === 0 && existsSync(LAST_CALL_FILE)) {
-      if (Date.now() - statSync(LAST_CALL_FILE).mtimeMs <= LAST_CALL_TTL_MS) {
+    // Cursor preToolUse strips offset/limit from Read: allow once THIS conversation called local_skeleton/local_aide
+    if (platform === "cursor" && startLine === 0 && endLine === 0 && limit === 0) {
+      const convRaw = String(payload.conversationId || payload.conversation_id || payload.session_id || "");
+      if (convRaw) {
+        const convFile = join(STATE_DIR, "sessions", convRaw.replace(/[^a-zA-Z0-9_-]/g, "_") + ".call");
+        if (existsSync(convFile) && Date.now() - statSync(convFile).mtimeMs <= LAST_CALL_TTL_MS) {
+          return emitAllow();
+        }
+      } else if (existsSync(LAST_CALL_FILE) && Date.now() - statSync(LAST_CALL_FILE).mtimeMs <= LAST_CALL_TTL_MS) {
         return emitAllow();
       }
     }

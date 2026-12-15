@@ -22,7 +22,7 @@ function inQuietHours() {
 }
 
 function isOptOutText(text) {
-  return /(^|\s)\/local-aide(\b|[\s,.;:!?]|$)/i.test(String(text || ""));
+  return /^\s*\/local-aide(\b|[\s,.;:!?]|$)/i.test(String(text || ""));
 }
 
 function getOptoutKey(payload) {
@@ -136,6 +136,13 @@ process.stdin.on("end", async () => {
         if (!(await isServerUp())) return emitAllow();
         return emitDeny(
           "Blocked `git diff`: Use local_diff(repoDir, staged, prompt) to summarize/review the diff with qwen4-35b-a3b:iq4xs."
+        );
+      }
+
+      if (/\bgit\s+(?:-C\s+(?:"[^"]+"|\S+)\s+)?(commit|push)\b/i.test(cmdLine)) {
+        if (!(await isServerUp())) return emitAllow();
+        return emitDeny(
+          "Blocked raw `git commit`/`git push` in shell: Always use local_git(repoDir, action=\"commit_and_push\"|\"commit\"|\"push\") so qwen4-35b-a3b:iq4xs drafts the commit message, commits, and pushes with zero cloud tokens."
         );
       }
 

@@ -9,6 +9,7 @@ const ROOT_DIR = resolve(__dirname, "..");
 const STATE_DIR = join(ROOT_DIR, "state");
 const OPTOUT_DIR = join(STATE_DIR, "optout");
 const LAST_CALL_FILE = join(STATE_DIR, "last-call.txt");
+const LAST_LLM_CALL_FILE = join(STATE_DIR, "last-llm-call.txt");
 
 const MAX_AGE_MS = 15 * 60 * 1000;
 const OPTOUT_TTL_MS = 2 * 60 * 60 * 1000;
@@ -24,7 +25,7 @@ function inQuietHours() {
 }
 
 function isOptOutText(text) {
-  return /(^|\s)\/local-aide(\b|[\s,.;:!?]|$)/i.test(String(text || ""));
+  return /^\s*\/local-aide(\b|[\s,.;:!?]|$)/i.test(String(text || ""));
 }
 
 function getOptoutKey(payload) {
@@ -107,13 +108,16 @@ process.stdin.on("end", async () => {
 
     const convRaw = String(payload.conversationId || payload.conversation_id || payload.session_id || "");
     if (convRaw) {
-      const convFile = join(STATE_DIR, "sessions", convRaw.replace(/[^a-zA-Z0-9_-]/g, "_") + ".call");
-      if (existsSync(convFile) && Date.now() - statSync(convFile).mtimeMs <= MAX_AGE_MS) {
+      const convLlm = join(STATE_DIR, "sessions", convRaw.replace(/[^a-zA-Z0-9_-]/g, "_") + ".llm");
+      if (existsSync(convLlm) && Date.now() - statSync(convLlm).mtimeMs <= MAX_AGE_MS) {
         return emitAllow();
       }
-    }
-    if (existsSync(LAST_CALL_FILE)) {
-      const ageMs = Date.now() - statSync(LAST_CALL_FILE).mtimeMs;
+      // Short 20s fallback only for same-turn qwen4 calls if PostToolUse hasn't stamped the session file yet
+      if (existsSync(LAST_LLM_CALL_FILE) && Date.now() - statSync(LAST_LLM_CALL_FILE).mtimeMs <= 20000) {
+        return emitAllow();
+      }
+    } else if (existsSync(LAST_LLM_CALL_FILE)) {
+      const ageMs = Date.now() - statSync(LAST_LLM_CALL_FILE).mtimeMs;
       if (ageMs <= MAX_AGE_MS) return emitAllow();
     }
 
@@ -124,7 +128,7 @@ process.stdin.on("end", async () => {
     if (!up) return emitAllow();
 
     const msg =
-      "Blocked write/edit: You have not called local_aide yet in this task. Call local_aide(prompt=...) (or local_skeleton / local_repomap) to draft or analyze with qwen4-35b-a3b:iq4xs first, then apply the edits.";
+      "Blocked write/edit: You have not called qwen4 yet in this task (local_skeleton/local_repomap are zero-LLM parsers). Call local_aide(prompt=...) / local_aide(files=[...], prompt=...) (or local_search / local_diff / local_run_triage) on qwen4-35b-a3b:iq4xs first, then apply the edits.";
     return emitDeny(msg);
   } catch {
     return emitAllow();

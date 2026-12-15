@@ -212,8 +212,8 @@ public sealed class TelemetryStore
             int effectiveActive = Math.Max(activeList.Count, lockCount);
             double streamingTps = activeList.Sum(j => j.LiveTps);
             double lastTps = tpsEvents.Count > 0 ? Math.Round(tpsEvents[^1].TokensPerSec, 1) : 0;
-            bool recentlyActive = tpsEvents.Count > 0 && DateTimeOffset.TryParse(tpsEvents[^1].Ts, out var lastDto) && (now - lastDto.UtcDateTime).TotalSeconds <= 3.0;
-            double currentTps = streamingTps > 0.1 ? Math.Round(streamingTps, 1) : ((effectiveActive > 0 || recentlyActive) ? lastTps : 0);
+            bool recentlyActive = tpsEvents.Count > 0 && DateTimeOffset.TryParse(tpsEvents[^1].Ts, out var lastDto) && (now - lastDto.UtcDateTime).TotalSeconds <= 2.5;
+            double currentTps = streamingTps > 0.1 ? Math.Round(streamingTps, 1) : (recentlyActive ? lastTps : 0);
             double avgTps = tpsEvents.Count > 0 ? Math.Round(tpsEvents.Average(e => e.TokensPerSec), 1) : 0;
             double peakTps = Math.Max(tpsEvents.Count > 0 ? Math.Round(tpsEvents.Max(e => e.TokensPerSec), 1) : 0, tpsHistory.Count > 0 ? tpsHistory.Max() : 0);
 

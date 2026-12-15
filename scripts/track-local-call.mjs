@@ -23,7 +23,8 @@ process.stdin.on("end", () => {
     const cmdLine = String(args.CommandLine || args.command || "");
     const hay = `${toolName} ${cmdLine} ${raw.slice(0, 2000)}`;
 
-    const isLocalMcp = /local_(aide|skeleton|repomap|search|diff|run_triage|compact|swarm|agent_start|agent_status|agent_wait)/i.test(hay);
+    const isLocalMcp = /local_(aide|skeleton|repomap|search|diff|git|run_triage|compact|swarm|agent_start|agent_status|agent_wait)/i.test(hay);
+    const isLocalLlm = /local_(aide|search|diff|git|run_triage|compact|swarm|agent_start)/i.test(hay);
     const isLocalPs1 = /local-aide\.ps1/i.test(cmdLine);
     if (!isLocalMcp && !isLocalPs1) process.exit(0);
 
@@ -34,6 +35,9 @@ process.stdin.on("end", () => {
     mkdirSync(SESSIONS_DIR, { recursive: true });
     const now = new Date().toISOString();
     writeFileSync(join(SESSIONS_DIR, `${convKey}.call`), now, "utf8");
+    if (isLocalLlm || isLocalPs1) {
+      writeFileSync(join(SESSIONS_DIR, `${convKey}.llm`), now, "utf8");
+    }
     if (/local_swarm/i.test(hay)) {
       writeFileSync(join(SESSIONS_DIR, `${convKey}.swarm`), now, "utf8");
     }

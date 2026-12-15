@@ -1456,7 +1456,9 @@ public partial class MainWindow : Window
     private void RenderRecentJobs(List<TelemetryEvent> jobs)
     {
         var top25 = jobs.Take(25).ToList();
-        string fp = string.Join(";", top25.Select(ev => $"{ev.JobId}:{ev.Ts}:{ev.Summary}:{ev.TokensPerSec:0.0}"));
+        var nowUtc = DateTimeOffset.UtcNow;
+        var ages = top25.Select(ev => FormatTimeAgo(ev.Ts, nowUtc)).ToList();
+        string fp = string.Join(";", top25.Select((ev, i) => $"{ev.JobId}:{ev.Ts}:{ev.Summary}:{ev.TokensPerSec:0.0}:{ages[i]}"));
         if (fp == _lastRecentJobsFingerprint && RecentJobsPanel.Children.Count > 0) return;
         _lastRecentJobsFingerprint = fp;
 
@@ -1470,13 +1472,20 @@ public partial class MainWindow : Window
             return;
         }
         var mono = new FontFamily("Consolas");
-        foreach (var ev in top25)
+        for (int i = 0; i < top25.Count; i++)
         {
+            var ev = top25[i];
+            string ageText = ages[i];
+            string exactLocal = DateTimeOffset.TryParse(ev.Ts, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dto)
+                ? dto.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")
+                : ev.Ts;
+
             var row = new Grid { Margin = new Thickness(0, 0, 0, 6) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(68) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(82) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(76) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(70) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
 
             var badge = new Border
             {
@@ -1519,12 +1528,35 @@ public partial class MainWindow : Window
                 hAlign: HorizontalAlignment.Right);
             Grid.SetColumn(spd, 3);
 
+            var ago = CreateSelectableBox(
+                ageText,
+                (Brush)FindResource("TextSecondary"),
+                11,
+                fontFamily: mono,
+                hAlign: HorizontalAlignment.Right,
+                tooltip: exactLocal);
+            Grid.SetColumn(ago, 4);
+
             row.Children.Add(badge);
             row.Children.Add(sum);
             row.Children.Add(toks);
             row.Children.Add(spd);
+            row.Children.Add(ago);
             RecentJobsPanel.Children.Add(row);
         }
+    }
+
+    private static string FormatTimeAgo(string ts, DateTimeOffset nowUtc)
+    {
+        if (string.IsNullOrWhiteSpace(ts)) return "—";
+        if (!DateTimeOffset.TryParse(ts, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dto))
+            return "—";
+        var delta = nowUtc - dto.ToUniversalTime();
+        if (delta.TotalSeconds < 5) return "just now";
+        if (delta.TotalSeconds < 60) return $"{(int)delta.TotalSeconds}s ago";
+        if (delta.TotalMinutes < 60) return $"{(int)delta.TotalMinutes}m ago";
+        if (delta.TotalHours < 24) return $"{(int)delta.TotalHours}h ago";
+        return $"{(int)delta.TotalDays}d ago";
     }
 
     private static string FormatDuration(int? seconds)
