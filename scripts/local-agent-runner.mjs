@@ -32,7 +32,7 @@ const CONFIG_PATH = join(ROOT_DIR, "swarm-config.json");
 const OLLAMA_PORT = 11434;
 const TELEMETRY_PORT = 11435;
 const MODEL = "qwen4-35b-a3b:iq4xs";
-const MAX_SLOTS = 3;
+const MAX_SLOTS = 4;
 const SKIP_DIRS = new Set(["node_modules", ".git", "bin", "obj", "dist", ".venv", "venv", "__pycache__"]);
 
 export function loadSwarmConfig() {
@@ -40,7 +40,7 @@ export function loadSwarmConfig() {
     if (existsSync(CONFIG_PATH)) return JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
   } catch {}
   return {
-    localAgentsFirst: 3,
+    localAgentsFirst: 4,
     modelLadder: [
       "Claude Opus 5.5 (High)",
       "Gemini 4 Carbon (High)",

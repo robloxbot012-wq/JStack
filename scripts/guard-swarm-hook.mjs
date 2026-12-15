@@ -25,7 +25,7 @@ function loadConfig() {
     if (existsSync(CONFIG_PATH)) return JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
   } catch {}
   return {
-    localAgentsFirst: 3,
+    localAgentsFirst: 4,
     modelLadder: [
       "Claude Opus 5.5 (High)",
       "Gemini 4 Carbon (High)",
@@ -37,6 +37,7 @@ function loadConfig() {
       "Gemini 4 Hydrogen (Low)",
     ],
     tiersBelowOrchestrator: 1,
+    cloudModelFloor: "Gemini 4 Hydrogen (Medium)",
   };
 }
 
@@ -87,11 +88,13 @@ function resolveLowerModel(payload, requestedModel, cfg) {
   const orchIdx = findLadderIndex(orch, ladder);
   if (orchIdx < 0) return null;
 
-  const targetIdx = Math.min(ladder.length - 1, orchIdx + tiers);
+  const floorIdx = cfg.cloudModelFloor ? findLadderIndex(cfg.cloudModelFloor, ladder) : -1;
+  const maxAllowedIdx = floorIdx >= 0 ? floorIdx : ladder.length - 1;
+  const targetIdx = Math.min(maxAllowedIdx, Math.min(ladder.length - 1, orchIdx + tiers));
   const reqIdx = findLadderIndex(requestedModel, ladder);
 
-  // If no model given, unrecognized, or not at least `tiers` below orchestrator -> rewrite
-  if (!requestedModel || reqIdx < 0 || reqIdx < targetIdx) {
+  // Rewrite if no model given, unrecognized, above target (too expensive), or below cloudModelFloor (too weak)
+  if (!requestedModel || reqIdx < 0 || reqIdx < targetIdx || (floorIdx >= 0 && reqIdx > floorIdx)) {
     return ladder[targetIdx];
   }
   return null;
@@ -203,12 +206,13 @@ process.stdin.on("end", async () => {
 
       if (!hasLocalAgents) {
         if (await isOllamaReachable()) {
+          const firstCount = Math.max(1, Number(cfg.localAgentsFirst || 4));
           return deny(
-            "Blocked cloud swarm worker: Stage 1 requires spawning the first 3 sub-agents as real local qwen4 agents via local_agent_start(tasks=[...]) FIRST. Assign them the LONG, TEDIOUS, EASY, token-heavy tasks (boilerplate, docs, tests, repetitive multi-file edits—never 5-second throwaway chores), then use dynamic routing for remaining tasks."
+            `Blocked cloud swarm worker: Stage 1 requires spawning the first ${firstCount} sub-agents as real local qwen4 agents via local_agent_start(tasks=[...]) FIRST. Assign them the LONG, TEDIOUS, EASY, token-heavy tasks (boilerplate, docs, tests, repetitive multi-file edits—never 5-second throwaway chores), then use Stage 2 dynamic routing (local qwen4 for tedious work + cloud workers floored at ${cfg.cloudModelFloor || "Gemini 4 Hydrogen (Medium)"} for complex work).`
           );
         }
       } else {
-        // Stage 2: Dynamic routing after the first 3 local sub-agents — always keep long/tedious/easy tasks on local qwen4
+        // Stage 2: Dynamic routing after the first local sub-agents — always keep long/tedious/easy tasks on local qwen4
         const briefText = String(args.brief || args.prompt || args.description || "");
         const workerName = String(args.name || "");
         const isInfraRole = /^(monitor|narrator|verifier|reviewer)(-\d+)?$/i.test(workerName);

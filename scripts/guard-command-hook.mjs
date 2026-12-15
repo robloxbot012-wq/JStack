@@ -144,13 +144,26 @@ process.stdin.on("end", async () => {
       }
 
       if (
-        /^\s*(dotnet\s+(build|test|publish)|npm\s+(test|run\s+(test|build|lint))|yarn\s+(test|build)|pnpm\s+(test|build)|pytest|python\s+-m\s+pytest|cargo\s+(test|build)|go\s+test)\b/i.test(
+        /^\s*(dotnet\s+(build|test|publish)|npm\s+(test|install|i|ci|run\s+(test|build|lint))|yarn\s+(test|build|install)|pnpm\s+(test|build|install|i)|pytest|python3?\s+-m\s+(pytest|pip\s+install)|pip3?\s+install|cargo\s+(test|build)|go\s+test|mvn\b|gradle\b|gradlew\b|cmake\s+--build\b|make\b)/i.test(
           cmdLine
         )
       ) {
         if (!(await isServerUp())) return emitAllow();
         return emitDeny(
-          "Blocked build/test command in raw shell: Use local_run_triage(command, cwd, prompt) so qwen4-35b-a3b:iq4xs runs it and triages output with minimal cloud tokens."
+          "Blocked build/test/install command in raw shell: Use local_run_triage(command, cwd, prompt) so qwen4-35b-a3b:iq4xs runs it and triages/compacts verbose output with minimal cloud tokens."
+        );
+      }
+
+      if (
+        /^\s*(docker\s+(compose\s+)?logs\b|kubectl\s+logs\b|Get-WinEvent\b)/i.test(cmdLine) ||
+        (/^\s*git\s+log\b/i.test(cmdLine) && /(?:^|\s)(-p|--patch)\b/i.test(cmdLine)) ||
+        (/^\s*git\s+show\b/i.test(cmdLine) && !/--(stat|name-only|name-status|format|pretty)\b/i.test(cmdLine)) ||
+        (/^\s*(Get-Content|gc|cat|type)\b/i.test(cmdLine) &&
+          !/(-Tail\b|-TotalCount\b|-First\b|Select-Object\s+-(First|Last)\b|\|\s*(head|tail)\b)/i.test(cmdLine))
+      ) {
+        if (!(await isServerUp())) return emitAllow();
+        return emitDeny(
+          "Blocked verbose log/file/patch dump in raw shell: Use local_run_triage(command, cwd, prompt) or local_aide(files=[...], prompt=...) so qwen4-35b-a3b:iq4xs summarizes and auto-compacts large outputs (>8KB) with minimal cloud tokens."
         );
       }
     }

@@ -156,7 +156,7 @@
                     <StackPanel>
                         <TextBlock Text="ACTIVE SLOTS" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom" Margin="0,6,0,2">
-                            <TextBox x:Name="KpiSlots" Style="{StaticResource SelectableText}" Text="0 / 3" FontFamily="Consolas" FontSize="28" FontWeight="Bold" Foreground="{StaticResource AccentBlue}"/>
+                            <TextBox x:Name="KpiSlots" Style="{StaticResource SelectableText}" Text="0 / 4" FontFamily="Consolas" FontSize="28" FontWeight="Bold" Foreground="{StaticResource AccentBlue}"/>
                         </StackPanel>
                         <TextBox x:Name="KpiModelSub" Style="{StaticResource SelectableText}" Text="qwen4-35b-a3b:iq4xs" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
                     </StackPanel>

@@ -41,6 +41,13 @@ Expose ServerPC `qwen4` over HTTPS without Tailscale or VPN using:
 .\scripts\register-cloud-tunnel.ps1 -Unregister
 ```
 
+## Swarm Routing, 4 Local Slots & Auto-Compaction
+
+- **4 Concurrent Local `qwen4` Slots**: `local_agent_start` runs up to 4 concurrent tool-calling local agents (`local-1..4`, 60 steps / 30 min each). `local_agent_wait` defaults to `waitMode: "any"` when waiting on multiple jobs and immediately alerts the cloud orchestrator with `freeSlots`, `newlyCompleted`, and `slotAvailableNotice` as soon as a slot frees up.
+- **Stage 2 Dynamic Routing + `Hydrogen (Medium)` Floor**: Stage 1 requires the first 4 sub-agents to be local `qwen4` workers on long, tedious, easy tasks. In Stage 2, `guard-swarm-hook.mjs` continues routing tedious/easy tasks back to local `qwen4` while allowing complex architecture/debugging tasks on cloud workers clamped to `cloudModelFloor: "Gemini 4 Hydrogen (Medium)"` in `swarm-config.json` (never downgrading to `Hydrogen (Low)`).
+- **Auto-Compaction (>8 KB) & Verbose Shell Guard**: `local-aide-client.mjs` automatically compacts replies larger than 8 KB via `qwen4` and archives the verbatim text to `state/outputs/<jobId>.txt` (pruned to 100 files / 50 MB). `guard-command-hook.mjs` routes verbose build/test/install/log/patch/dump commands (`npm install`, `pip install`, `docker logs`, `kubectl logs`, `git log -p`, `git show`, unbounded `Get-Content`/`cat`) to `local_run_triage`.
+- **Normalized SHA256 Cache (7-Day TTL, 250 MB LRU)**: `local-aide-client.mjs` normalizes CRLF, trailing spaces, excess blank lines, and ISO-8601 timestamps before hashing (with full `files[]` contents included so file edits always invalidate stale entries), refreshes `mtime` on hits, expires entries older than 7 days, and evicts oldest entries above 250 MB.
+
 ## Mandatory `local_git` / `scripts/local-git.mjs`
 
 Use the `local_git` MCP tool or `scripts/local-git.mjs` for git commits and pushes so commit subjects are drafted from staged diffs by `qwen4` and hook freshness timestamps (`state/last-call.txt`, `state/last-llm-call.txt`) stay updated:

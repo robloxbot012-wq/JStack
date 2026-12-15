@@ -10,7 +10,7 @@
     <Border Background="#EB161B22" BorderBrush="#30363D" BorderThickness="1" CornerRadius="18" Padding="14,0">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
             <Ellipse x:Name="MiniDot" Width="8" Height="8" Fill="#3FB950" Margin="0,0,8,0"/>
-            <TextBlock x:Name="MiniText" Text="qwen4 • 0/3 slots • 0.0 t/s • 0 saved"
+            <TextBlock x:Name="MiniText" Text="qwen4 • 0/4 slots • 0.0 t/s • 0 saved"
                        FontFamily="Consolas" FontSize="12" Foreground="#F0F6FC" VerticalAlignment="Center"
                        TextTrimming="CharacterEllipsis"/>
         </StackPanel>

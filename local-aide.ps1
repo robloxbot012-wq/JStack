@@ -24,7 +24,7 @@ $OutputEncoding = $utf8
 $Port = 11434
 $Model = 'qwen4-35b-a3b:iq4xs'
 $ConnectMs = 1000
-$MaxSlots = 3
+$MaxSlots = 4
 
 function Fail([int]$Code, [string]$Message) {
     [Console]::Error.WriteLine("local-aide: $Message")

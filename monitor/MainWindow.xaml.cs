@@ -1299,7 +1299,7 @@ public partial class MainWindow : Window
         if (taskCount == 0 && !untrackedGpuBusy)
         {
             ActiveTasksPanel.Children.Add(CreateSelectableBox(
-                "All 3 local worker slots are idle.",
+                $"All {Math.Max(1, s.MaxSlots)} local worker slots are idle.",
                 (Brush)FindResource("TextSecondary"),
                 12,
                 margin: new Thickness(0, 6, 0, 0)));

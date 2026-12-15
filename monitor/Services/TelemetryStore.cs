@@ -246,7 +246,7 @@ public sealed class TelemetryStore
                 ServerOnline = serverOnline,
                 QuietHours = IsQuietHours(),
                 ServerHost = serverHost,
-                MaxSlots = 3,
+                MaxSlots = 4,
                 ActiveSlots = Math.Max(activeList.Count, lockCount),
                 CurrentTps = currentTps,
                 AvgTps = avgTps,

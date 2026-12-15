@@ -1,5 +1,5 @@
 {
-  "localAgentsFirst": 3,
+  "localAgentsFirst": 4,
   "modelLadder": [
     "Claude Opus 5.5 (High)",
     "Gemini 4 Carbon (High)",
@@ -11,10 +11,11 @@
     "Gemini 4 Hydrogen (Low)"
   ],
   "tiersBelowOrchestrator": 1,
+  "cloudModelFloor": "Gemini 4 Hydrogen (Medium)",
   "routing": {
-    "stage1": "first_3_always_local",
-    "stage2": "dynamic_by_complexity",
-    "alwaysLocalPolicy": "Always route long, tedious, easy, high-token-volume tasks to local qwen4 agents (never quick 5-second chores; refill local slots as they finish).",
+    "stage1": "first_4_always_local",
+    "stage2": "dynamic_local_and_cloud",
+    "alwaysLocalPolicy": "Always route long, tedious, easy, high-token-volume tasks to local qwen4 agents (up to 4 concurrent slots; alert orchestrator as soon as any slot frees up so cloud decides what runs next).",
     "localAlwaysTasks": [
       "multi-file boilerplate, CRUD, repetitive edits, bulk renames, migrations",
       "unit tests, test fixtures, schema/type/config updates",

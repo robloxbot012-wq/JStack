@@ -356,13 +356,13 @@ const TOOLS = [
   {
     name: "local_agent_start",
     description:
-      "MANDATORY /swarm Stage 1 & Dynamic Routing target: Spawns up to 3 real tool-calling local qwen4-35b-a3b:iq4xs agents (local-1..3, up to 60 steps each) with 0 cloud tokens. ALWAYS assign the first 3 sub-agents to the LONG, TEDIOUS, EASY, high-token-volume tasks (boilerplate, multi-file edits, unit tests, docs, migrations, refactors—NOT quick 5-second chores), and dynamically route any additional tedious/easy tasks back to local agents as slots free up.",
+      "MANDATORY /swarm Stage 1 & Stage 2 Dynamic Routing target: Spawns up to 4 concurrent real tool-calling local qwen4-35b-a3b:iq4xs agents (local-1..4, up to 60 steps each) with 0 cloud tokens. ALWAYS assign the first 4 sub-agents to the LONG, TEDIOUS, EASY, high-token-volume tasks (boilerplate, multi-file edits, unit tests, docs, migrations, refactors—NOT quick 5-second chores), and use local_agent_wait(waitMode='any') to get alerted the moment a slot frees up so you can assign the next tedious task.",
     inputSchema: {
       type: "object",
       properties: {
         tasks: {
           type: "array",
-          description: "Up to 3 local agent tasks to launch in parallel.",
+          description: "Up to 4 concurrent local agent tasks to launch in parallel.",
           items: {
             type: "object",
             properties: {
@@ -402,7 +402,7 @@ const TOOLS = [
   {
     name: "local_agent_wait",
     description:
-      "Wait up to 50 seconds for local qwen4 agents to finish and return their summaries, files changed, and status.",
+      "Wait up to 50 seconds for local qwen4 agents. With waitMode='any' (default when >1 jobIds), returns immediately as soon as ANY agent finishes and frees a slot so the orchestrator can decide what tedious task runs next; with waitMode='all', waits until all finish.",
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: "object",
@@ -413,6 +413,11 @@ const TOOLS = [
           description: "Job IDs returned by local_agent_start.",
         },
         timeoutSec: { type: "number", description: "Max seconds to wait (capped at 50)." },
+        waitMode: {
+          type: "string",
+          enum: ["any", "all"],
+          description: "'any' wakes as soon as any 1 agent finishes and frees a slot (default for >1 jobIds); 'all' waits for all agents.",
+        },
       },
       required: ["jobIds"],
     },
@@ -505,7 +510,8 @@ rl.on("line", async (line) => {
           });
           return;
         }
-        const tasks = Array.isArray(a.tasks) ? a.tasks.slice(0, 3) : [];
+        const MAX_LOCAL_SLOTS = 4;
+        const tasks = Array.isArray(a.tasks) ? a.tasks.slice(0, MAX_LOCAL_SLOTS) : [];
         if (tasks.length === 0) {
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "local_agent_start: empty tasks array" }], isError: true } });
           return;
@@ -550,11 +556,26 @@ rl.on("line", async (line) => {
           writeFileSync(LAST_AGENTS_FILE, now, "utf8");
           writeFileSync(LAST_CALL_FILE, now, "utf8");
         } catch {}
+        const freeSlots = Math.max(0, MAX_LOCAL_SLOTS - launched.length);
         send({
           jsonrpc: "2.0",
           id,
           result: {
-            content: [{ type: "text", text: JSON.stringify({ jobIds: launched.map((x) => x.jobId), agents: launched }, null, 2) }],
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  {
+                    jobIds: launched.map((x) => x.jobId),
+                    maxSlots: MAX_LOCAL_SLOTS,
+                    freeSlots,
+                    agents: launched,
+                  },
+                  null,
+                  2
+                ),
+              },
+            ],
             isError: false,
           },
         });
@@ -562,6 +583,7 @@ rl.on("line", async (line) => {
       }
 
       if (name === "local_agent_status") {
+        const MAX_LOCAL_SLOTS = 4;
         mkdirSync(AGENTS_DIR, { recursive: true });
         let ids = Array.isArray(a.jobIds) ? a.jobIds.map(String).filter(Boolean) : [];
         if (ids.length === 0) {
@@ -569,7 +591,7 @@ rl.on("line", async (line) => {
             .filter((f) => f.endsWith(".json"))
             .map((f) => ({ f, m: statSync(join(AGENTS_DIR, f)).mtimeMs }))
             .sort((x, y) => y.m - x.m)
-            .slice(0, 6)
+            .slice(0, 8)
             .map((x) => x.f.replace(/\.json$/, ""));
         }
         const statuses = ids.map((jid) => {
@@ -594,16 +616,29 @@ rl.on("line", async (line) => {
             return { jobId: jid, status: "read_error", error: e.message };
           }
         });
-        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(statuses, null, 2) }], isError: false } });
+        const activeCount = statuses.filter((s) => s.status === "queued" || s.status === "running").length;
+        const completedJobIds = statuses.filter((s) => s.status === "done" || s.status === "error").map((s) => s.jobId);
+        const freeSlots = Math.max(0, MAX_LOCAL_SLOTS - activeCount);
+        const payload = {
+          activeCount,
+          maxSlots: MAX_LOCAL_SLOTS,
+          freeSlots,
+          completedJobIds,
+          slotAvailableNotice: freeSlots > 0 ? `${freeSlots} of ${MAX_LOCAL_SLOTS} local qwen4 slots are free for the next tedious task.` : "",
+          agents: statuses,
+        };
+        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(payload, null, 2) }], isError: false } });
         return;
       }
 
       if (name === "local_agent_wait") {
+        const MAX_LOCAL_SLOTS = 4;
         const ids = Array.isArray(a.jobIds) ? a.jobIds.map(String).filter(Boolean) : [];
         if (ids.length === 0) {
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "local_agent_wait: empty jobIds" }], isError: true } });
           return;
         }
+        const waitMode = String(a.waitMode || (ids.length > 1 ? "any" : "all")).toLowerCase() === "all" ? "all" : "any";
         const timeoutSec = Math.min(50, Math.max(1, Number(a.timeoutSec || 45)));
         const deadline = Date.now() + timeoutSec * 1000;
         const readAll = () =>
@@ -612,8 +647,13 @@ rl.on("line", async (line) => {
             if (!existsSync(fp)) return { jobId: jid, status: "not_found" };
             try { return JSON.parse(readFileSync(fp, "utf8")); } catch { return { jobId: jid, status: "running" }; }
           });
+        const isActive = (s) => s.status === "queued" || s.status === "running";
         let cur = readAll();
-        while (Date.now() < deadline && cur.some((s) => s.status === "queued" || s.status === "running")) {
+        const shouldContinue = (list) =>
+          waitMode === "any"
+            ? list.every(isActive)
+            : list.some(isActive);
+        while (Date.now() < deadline && shouldContinue(cur)) {
           await new Promise((r) => setTimeout(r, 400));
           cur = readAll();
         }
@@ -630,7 +670,19 @@ rl.on("line", async (line) => {
           summary: st.summary || "",
           error: st.error || "",
         }));
-        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(out, null, 2) }], isError: false } });
+        const activeCount = out.filter(isActive).length;
+        const newlyCompleted = out.filter((s) => !isActive(s)).map((s) => s.jobId);
+        const freeSlots = Math.max(0, MAX_LOCAL_SLOTS - activeCount);
+        const payload = {
+          waitMode,
+          newlyCompleted,
+          activeCount,
+          maxSlots: MAX_LOCAL_SLOTS,
+          freeSlots,
+          slotAvailableNotice: freeSlots > 0 ? `${freeSlots} of ${MAX_LOCAL_SLOTS} local qwen4 slots are free — orchestrator may assign the next tedious task.` : "",
+          agents: out,
+        };
+        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(payload, null, 2) }], isError: false } });
         return;
       }
 
@@ -654,8 +706,8 @@ rl.on("line", async (line) => {
         }
         const sysPrompt = String(a.systemPrompt ?? "");
         const results = [];
-        for (let i = 0; i < tasks.length; i += 3) {
-          const batch = tasks.slice(i, i + 3);
+        for (let i = 0; i < tasks.length; i += 4) {
+          const batch = tasks.slice(i, i + 4);
           const batchOut = await Promise.all(
             batch.map(async (t, idx) => {
               const label = String(t?.name || `local-worker-${i + idx + 1}`);

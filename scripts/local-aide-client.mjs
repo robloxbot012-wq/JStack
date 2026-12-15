@@ -10,6 +10,7 @@ import {
   readFileSync,
   statSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -26,13 +27,21 @@ import {
 import { getLocalAiDisabledReason } from "./training-guard.mjs";
 
 const CACHE_DIR = join(STATE_DIR, "cache");
+const OUTPUTS_DIR = join(STATE_DIR, "outputs");
 const SLOTS_DIR = join(STATE_DIR, "slots");
 const USAGE_LOG = join(STATE_DIR, "usage.log");
 const TELEMETRY_LOG = join(STATE_DIR, "telemetry.jsonl");
 const LAST_CALL_FILE = join(STATE_DIR, "last-call.txt");
 const LAST_LLM_CALL_FILE = join(STATE_DIR, "last-llm-call.txt");
-const MAX_SLOTS = 3;
+const MAX_SLOTS = 4;
 const MAX_FILES_CHARS = 120000;
+const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const CACHE_MAX_BYTES = 250 * 1024 * 1024;
+const CACHE_PRUNE_INTERVAL_MS = 5 * 60 * 1000;
+const COMPACT_THRESHOLD_BYTES = 8 * 1024;
+const OUTPUTS_MAX_FILES = 100;
+const OUTPUTS_MAX_BYTES = 50 * 1024 * 1024;
+let _lastCachePruneMs = 0;
 const SKIP_DIRS = new Set([
   "node_modules", ".git", "dist", "build", "out", ".next", ".venv", "venv",
   "__pycache__", "target", "bin", "obj", ".idea", ".vscode", ".cursor", "coverage",
@@ -85,9 +94,160 @@ function releaseSlot(slotPath) {
   try { unlinkSync(slotPath); } catch {}
 }
 
-function getPromptHash(model, sys, usr) {
-  const raw = `${model.length}:${model}|${sys.length}:${sys}|${usr.length}:${usr}`;
+export function normalizeForCache(text) {
+  return String(text || "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+$/, ""))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/g, "<ISO_TS>")
+    .trim();
+}
+
+export function getPromptHash(model, sys, usr) {
+  const normSys = normalizeForCache(sys);
+  const normUsr = normalizeForCache(usr);
+  const raw = `v2|${model.length}:${model}|${normSys.length}:${normSys}|${normUsr.length}:${normUsr}`;
   return crypto.createHash("sha256").update(raw, "utf8").digest("hex");
+}
+
+export function pruneCacheLru(cacheDir = CACHE_DIR, maxBytes = CACHE_MAX_BYTES, ttlMs = CACHE_TTL_MS) {
+  let removedExpired = 0;
+  let removedLru = 0;
+  let remainingBytes = 0;
+  try {
+    if (!existsSync(cacheDir)) return { removedExpired, removedLru, remainingBytes };
+    const now = Date.now();
+    const groups = new Map();
+    for (const name of readdirSync(cacheDir)) {
+      let base = null;
+      if (name.endsWith(".meta.json")) base = name.slice(0, -10);
+      else if (name.endsWith(".txt")) base = name.slice(0, -4);
+      else continue;
+      const fullPath = join(cacheDir, name);
+      try {
+        const st = statSync(fullPath);
+        if (!st.isFile()) continue;
+        let g = groups.get(base);
+        if (!g) {
+          g = { files: [], totalBytes: 0, mtimeMs: 0 };
+          groups.set(base, g);
+        }
+        g.files.push(fullPath);
+        g.totalBytes += st.size;
+        if (st.mtimeMs > g.mtimeMs) g.mtimeMs = st.mtimeMs;
+      } catch {}
+    }
+
+    const active = [];
+    for (const g of groups.values()) {
+      if (now - g.mtimeMs > ttlMs) {
+        for (const f of g.files) {
+          try { unlinkSync(f); } catch {}
+        }
+        removedExpired++;
+      } else {
+        active.push(g);
+        remainingBytes += g.totalBytes;
+      }
+    }
+
+    if (remainingBytes > maxBytes) {
+      active.sort((a, b) => a.mtimeMs - b.mtimeMs);
+      for (const g of active) {
+        if (remainingBytes <= maxBytes) break;
+        for (const f of g.files) {
+          try { unlinkSync(f); } catch {}
+        }
+        remainingBytes -= g.totalBytes;
+        removedLru++;
+      }
+    }
+  } catch {}
+  return { removedExpired, removedLru, remainingBytes: Math.max(0, remainingBytes) };
+}
+
+export function pruneOutputsDir(outputsDir = OUTPUTS_DIR, maxFiles = OUTPUTS_MAX_FILES, maxBytes = OUTPUTS_MAX_BYTES) {
+  let removed = 0;
+  try {
+    if (!existsSync(outputsDir)) return { removed };
+    const entries = [];
+    let totalBytes = 0;
+    for (const name of readdirSync(outputsDir)) {
+      if (!name.endsWith(".txt")) continue;
+      const fullPath = join(outputsDir, name);
+      try {
+        const st = statSync(fullPath);
+        if (!st.isFile()) continue;
+        entries.push({ fullPath, size: st.size, mtimeMs: st.mtimeMs });
+        totalBytes += st.size;
+      } catch {}
+    }
+    if (entries.length <= maxFiles && totalBytes <= maxBytes) return { removed };
+    entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    let remainingCount = entries.length;
+    for (const e of entries) {
+      if (remainingCount <= maxFiles && totalBytes <= maxBytes) break;
+      try { unlinkSync(e.fullPath); } catch {}
+      remainingCount--;
+      totalBytes -= e.size;
+      removed++;
+    }
+  } catch {}
+  return { removed };
+}
+
+export async function compactLargeOutput(
+  endpoint,
+  model,
+  rawText,
+  jobId,
+  { mode = "prompt", thresholdBytes = COMPACT_THRESHOLD_BYTES, outputsDir = OUTPUTS_DIR, streamFn = streamOllamaChat } = {}
+) {
+  const text = String(rawText || "");
+  const rawBytes = Buffer.byteLength(text, "utf8");
+  if (mode === "compact" || mode === "git" || rawBytes <= thresholdBytes) {
+    return { compacted: false, text, rawPath: null, rawBytes, compactBytes: rawBytes };
+  }
+
+  let rawPath = null;
+  try {
+    mkdirSync(outputsDir, { recursive: true });
+    rawPath = join(outputsDir, `${jobId}.txt`);
+    writeFileSync(rawPath, text, "utf8");
+    pruneOutputsDir(outputsDir);
+  } catch {
+    rawPath = null;
+  }
+
+  try {
+    const compPayload = {
+      model,
+      messages: [
+        {
+          role: "system",
+          content:
+            "You are a technical output compactor. Preserve all exact file paths, line numbers, symbol names, error messages, exit codes, and key facts. Strip repetitive noise, progress bars, and boilerplate. Keep the result concise and under 1200 tokens. Output only the compacted summary.",
+        },
+        { role: "user", content: text.slice(0, 48000) },
+      ],
+      stream: true,
+      think: false,
+      options: { temperature: 0, num_predict: 1024 },
+    };
+    const compRes = await streamFn(endpoint, compPayload, { timeoutMs: 45000 });
+    const compactedBody = String(compRes?.content || "").trim();
+    const compactBytes = Buffer.byteLength(compactedBody, "utf8");
+    if (!compRes?.ok || !compactedBody || compactBytes >= rawBytes) {
+      return { compacted: false, text, rawPath, rawBytes, compactBytes: rawBytes };
+    }
+    const savedRef = rawPath ? `; full verbatim output saved to ${rawPath}` : "";
+    const footer = `\n\n[Auto-compacted from ${(rawBytes / 1024).toFixed(1)}KB -> ${(compactBytes / 1024).toFixed(1)}KB${savedRef}]`;
+    return { compacted: true, text: `${compactedBody}${footer}`, rawPath, rawBytes, compactBytes };
+  } catch {
+    return { compacted: false, text, rawPath, rawBytes, compactBytes: rawBytes };
+  }
 }
 
 function getTaskSummary(rawPrompt, mode) {
@@ -422,46 +582,57 @@ export async function runLocalAide(input = {}) {
   const startedMs = Date.now();
   const taskSummary = getTaskSummary(prompt, modeTag);
 
-  // Exact SHA256 cache check
+  // Normalized SHA256 cache check (with 7-day TTL & LRU touch)
   const cacheHash = getPromptHash(model, systemPrompt, prompt);
   const cacheFile = join(CACHE_DIR, `${cacheHash}.txt`);
   const cacheMetaFile = join(CACHE_DIR, `${cacheHash}.meta.json`);
   if (existsSync(cacheFile)) {
     try {
-      const cached = readFileSync(cacheFile, "utf8").trimEnd();
-      if (cached) {
-        let pTok = 0;
-        let cTok = 0;
-        let summary = taskSummary;
-        if (existsSync(cacheMetaFile)) {
+      const st = statSync(cacheFile);
+      if (Date.now() - st.mtimeMs > CACHE_TTL_MS) {
+        try { unlinkSync(cacheFile); } catch {}
+        try { if (existsSync(cacheMetaFile)) unlinkSync(cacheMetaFile); } catch {}
+      } else {
+        const cached = readFileSync(cacheFile, "utf8").trimEnd();
+        if (cached) {
           try {
-            const meta = JSON.parse(readFileSync(cacheMetaFile, "utf8"));
-            pTok = Number(meta?.promptTokens || 0);
-            cTok = Number(meta?.completionTokens || 0);
-            if (meta?.summary) summary = String(meta.summary);
+            const now = new Date();
+            utimesSync(cacheFile, now, now);
+            if (existsSync(cacheMetaFile)) utimesSync(cacheMetaFile, now, now);
           } catch {}
+          let pTok = 0;
+          let cTok = 0;
+          let summary = taskSummary;
+          if (existsSync(cacheMetaFile)) {
+            try {
+              const meta = JSON.parse(readFileSync(cacheMetaFile, "utf8"));
+              pTok = Number(meta?.promptTokens || 0);
+              cTok = Number(meta?.completionTokens || 0);
+              if (meta?.summary) summary = String(meta.summary);
+            } catch {}
+          }
+          const replyBytes = Buffer.byteLength(cached, "utf8");
+          const rec = {
+            ts: new Date().toISOString(),
+            jobId,
+            slot: 0,
+            sourceHost: getMachineName(),
+            targetHost: "cache",
+            model,
+            mode: modeTag,
+            summary,
+            promptTokens: pTok,
+            completionTokens: cTok,
+            tokensPerSec: 0,
+            durationMs: Math.max(1, Date.now() - startedMs),
+            cacheHit: true,
+            status: "done",
+          };
+          writeLocalLogs(`cache-hit:${modeTag}`, "cache", promptBytes, replyBytes, rec);
+          const ep = await resolveOllamaEndpoint();
+          if (ep) sendTelemetry(ep, "/ingest/finish", rec);
+          return { isError: false, text: cached };
         }
-        const replyBytes = Buffer.byteLength(cached, "utf8");
-        const rec = {
-          ts: new Date().toISOString(),
-          jobId,
-          slot: 0,
-          sourceHost: getMachineName(),
-          targetHost: "cache",
-          model,
-          mode: modeTag,
-          summary,
-          promptTokens: pTok,
-          completionTokens: cTok,
-          tokensPerSec: 0,
-          durationMs: Math.max(1, Date.now() - startedMs),
-          cacheHit: true,
-          status: "done",
-        };
-        writeLocalLogs(`cache-hit:${modeTag}`, "cache", promptBytes, replyBytes, rec);
-        const ep = await resolveOllamaEndpoint();
-        if (ep) sendTelemetry(ep, "/ingest/finish", rec);
-        return { isError: false, text: cached };
       }
     } catch {}
   }
@@ -560,12 +731,21 @@ export async function runLocalAide(input = {}) {
     : (modeTag === "git"
       ? `Git commit & push: ${res.content.split(/\r?\n/)[0].replace(/^["'`]+|["'`]+$/g, "").trim()}`.slice(0, 90)
       : await generatePlainSummary(endpoint, model, prompt, modeTag, taskSummary));
-  const replyBytes = Buffer.byteLength(res.content, "utf8");
+  const rawReplyBytes = Buffer.byteLength(res.content, "utf8");
+  const compactResult = input.noAutoCompact
+    ? { compacted: false, text: res.content }
+    : await compactLargeOutput(endpoint, model, res.content, jobId, { mode: modeTag });
+  const finalContent = compactResult.text;
+  const replyBytes = Buffer.byteLength(finalContent, "utf8");
 
   try {
     mkdirSync(CACHE_DIR, { recursive: true });
-    writeFileSync(cacheFile, res.content, "utf8");
+    writeFileSync(cacheFile, finalContent, "utf8");
     writeFileSync(cacheMetaFile, JSON.stringify({ promptTokens: pTok, completionTokens: cTok, summary: plainSummary }), "utf8");
+    if (Date.now() - _lastCachePruneMs > CACHE_PRUNE_INTERVAL_MS) {
+      _lastCachePruneMs = Date.now();
+      pruneCacheLru();
+    }
   } catch {}
 
   const doneRec = {
@@ -588,7 +768,7 @@ export async function runLocalAide(input = {}) {
   sendTelemetry(endpoint, "/ingest/finish", doneRec);
 
   // Forward redacted training sample
-  if (replyBytes >= 40 && promptBytes <= 48000) {
+  if (rawReplyBytes >= 40 && promptBytes <= 48000) {
     sendTelemetry(endpoint, "/ingest/sample", {
       ts: new Date().toISOString(),
       sourceHost: getMachineName(),
@@ -601,5 +781,5 @@ export async function runLocalAide(input = {}) {
     });
   }
 
-  return { isError: false, text: res.content };
+  return { isError: false, text: finalContent };
 }
