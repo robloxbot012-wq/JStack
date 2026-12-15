@@ -13,6 +13,8 @@ const LAST_CALL_FILE = join(STATE_DIR, "last-call.txt");
 const LAST_LLM_CALL_FILE = join(STATE_DIR, "last-llm-call.txt");
 
 const MAX_AGE_MS = 15 * 60 * 1000;
+const LARGE_WRITE_LINES = 60;
+const LARGE_WRITE_MAX_AGE_MS = 75 * 1000;
 const OPTOUT_TTL_MS = 2 * 60 * 60 * 1000;
 
 const platformIdx = process.argv.indexOf("--platform");
@@ -103,14 +105,22 @@ process.stdin.on("end", async () => {
       args.Path || args.TargetFile || args.path || args.file_path || args.target_file || ""
     ).replace(/\\/g, "/");
 
-    if (/(^|\/)(users|home|root)\/[^/]+\/(\.?local-aide|\.gemini|\.cursor)\//i.test(filePath)) {
+    const isGuardBootstrap =
+      /(^|\/)\.?local-aide\/scripts\/(guard-[^/]+\.mjs|training-guard\.mjs|track-local-call\.mjs)$/i.test(filePath) ||
+      /(^|\/)(users|home|root)\/[^/]+\/(\.gemini|\.cursor)\//i.test(filePath);
+    if (isGuardBootstrap) {
       return emitAllow();
     }
+
+    const writeContent = String(args.Content ?? args.CodeContent ?? args.content ?? args.contents ?? "");
+    const writeLineCount = writeContent ? writeContent.replace(/\r?\n$/, "").split(/\r?\n/).length : 0;
+    const isLargeWrite = writeLineCount > LARGE_WRITE_LINES;
+    const requiredAgeMs = isLargeWrite ? LARGE_WRITE_MAX_AGE_MS : MAX_AGE_MS;
 
     const convRaw = String(payload.conversationId || payload.conversation_id || payload.session_id || "");
     if (convRaw) {
       const convLlm = join(STATE_DIR, "sessions", convRaw.replace(/[^a-zA-Z0-9_-]/g, "_") + ".llm");
-      if (existsSync(convLlm) && Date.now() - statSync(convLlm).mtimeMs <= MAX_AGE_MS) {
+      if (existsSync(convLlm) && Date.now() - statSync(convLlm).mtimeMs <= requiredAgeMs) {
         return emitAllow();
       }
       // Short 20s fallback only for same-turn qwen4 calls if PostToolUse hasn't stamped the session file yet
@@ -119,13 +129,14 @@ process.stdin.on("end", async () => {
       }
     } else if (existsSync(LAST_LLM_CALL_FILE)) {
       const ageMs = Date.now() - statSync(LAST_LLM_CALL_FILE).mtimeMs;
-      if (ageMs <= MAX_AGE_MS) return emitAllow();
+      if (ageMs <= requiredAgeMs) return emitAllow();
     }
 
     if (!(await isOllamaReachable())) return emitAllow();
 
-    const msg =
-      "Blocked write/edit: You have not called qwen4 yet in this task (local_skeleton/local_repomap are zero-LLM parsers). Call local_aide(prompt=...) / local_aide(files=[...], prompt=...) (or local_search / local_diff / local_run_triage) on qwen4-35b-a3b:iq4xs first, then apply the edits.";
+    const msg = isLargeWrite
+      ? `Blocked large write_file (${writeLineCount} lines > ${LARGE_WRITE_LINES}): Requires a fresh qwen4 call within the last ${Math.round(LARGE_WRITE_MAX_AGE_MS / 1000)}s. Draft or generate large files via local_aide(prompt=...) or local_agent_start(...) on qwen4-35b-a3b:iq4xs first, then write.`
+      : "Blocked write/edit: You have not called qwen4 yet in this task (local_skeleton/local_repomap are zero-LLM parsers). Call local_aide(prompt=...) / local_aide(files=[...], prompt=...) (or local_search / local_diff / local_run_triage) on qwen4-35b-a3b:iq4xs first, then apply the edits.";
     return emitDeny(msg);
   } catch {
     return emitAllow();
