@@ -1,0 +1,703 @@
+# Call your configured local/LAN Ollama model. Reads config.json from $PSScriptRoot.
+# Supports multi-host auto-detection, -Files/-FilesJson, -SearchDir/-Pattern, -GitDiff, -Command, -StdinJson, SHA256 cache, streaming tok/s telemetry, and concurrency slots.
+param(
+    [string]$Prompt,
+    [string]$SystemPrompt = '',
+    [string[]]$Files = @(),
+    [string]$FilesJson = '',
+    [string]$SearchDir = '',
+    [string]$Pattern = '',
+    [switch]$GitDiff,
+    [string]$RepoDir = '.',
+    [switch]$Staged,
+    [string]$Command = '',
+    [string]$Cwd = '.',
+    [switch]$StdinJson
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$utf8 = New-Object System.Text.UTF8Encoding $false
+[Console]::OutputEncoding = $utf8
+$OutputEncoding = $utf8
+
+Add-Type -AssemblyName System.Web.Extensions
+$serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+$serializer.MaxJsonLength = [int]::MaxValue
+
+$cfg = @{
+    ollamaHosts   = @('127.0.0.1')
+    ollamaPort    = 11434
+    telemetryPort = 11435
+    model         = 'qwen2.5-coder:14b'
+    maxSlots      = 3
+    quietHours    = @{ enabled = $false; start = '00:30'; end = '06:00'; utcOffsetHours = 0 }
+}
+$cfgPath = Join-Path $PSScriptRoot 'config.json'
+if (Test-Path -LiteralPath $cfgPath) {
+    try {
+        $loaded = $serializer.DeserializeObject((Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8))
+        if ($loaded) {
+            if ($loaded.ContainsKey('ollamaHosts') -and $loaded['ollamaHosts']) { $cfg['ollamaHosts'] = @($loaded['ollamaHosts'] | ForEach-Object { [string]$_ }) }
+            if ($loaded.ContainsKey('ollamaPort') -and $loaded['ollamaPort']) { $cfg['ollamaPort'] = [int]$loaded['ollamaPort'] }
+            if ($loaded.ContainsKey('telemetryPort') -and $loaded['telemetryPort']) { $cfg['telemetryPort'] = [int]$loaded['telemetryPort'] }
+            if ($loaded.ContainsKey('model') -and -not [string]::IsNullOrWhiteSpace([string]$loaded['model'])) { $cfg['model'] = [string]$loaded['model'] }
+            if ($loaded.ContainsKey('maxSlots') -and $loaded['maxSlots']) { $cfg['maxSlots'] = [int]$loaded['maxSlots'] }
+            if ($loaded.ContainsKey('quietHours') -and $loaded['quietHours']) { $cfg['quietHours'] = $loaded['quietHours'] }
+        }
+    } catch { }
+}
+
+$OllamaHosts = @($cfg['ollamaHosts'])
+$Port = [int]$cfg['ollamaPort']
+$TelemetryPort = [int]$cfg['telemetryPort']
+$Model = [string]$cfg['model']
+$ConnectMs = 1000
+$MaxSlots = [int]$cfg['maxSlots']
+
+function Fail([int]$Code, [string]$Message) {
+    [Console]::Error.WriteLine("local-aide: $Message")
+    exit $Code
+}
+
+function Test-CanceledMessage([string]$Message) {
+    if ([string]::IsNullOrWhiteSpace($Message)) { return $false }
+    return $Message -match 'A task was canceled|The operation was canceled|The request was canceled|TaskCanceledException|reuse lookup'
+}
+
+function Test-TcpPort([string]$TargetHost, [int]$TargetPort, [int]$TimeoutMs) {
+    $tcp = New-Object System.Net.Sockets.TcpClient
+    try {
+        $wait = $tcp.BeginConnect($TargetHost, $TargetPort, $null, $null)
+        if (-not $wait.AsyncWaitHandle.WaitOne($TimeoutMs, $false)) { return $false }
+        try {
+            $tcp.EndConnect($wait)
+            return $true
+        } catch {
+            return $false
+        }
+    } catch {
+        return $false
+    } finally {
+        $tcp.Close()
+    }
+}
+
+function Test-QuietHours {
+    try {
+        $q = $cfg['quietHours']
+        if (-not $q -or -not $q['enabled']) { return $false }
+        $offset = if ($q.ContainsKey('utcOffsetHours')) { [double]$q['utcOffsetHours'] } else { 0.0 }
+        $local = [DateTimeOffset]::UtcNow.AddHours($offset)
+        $hm = $local.Hour * 100 + $local.Minute
+        $parseHm = {
+            param([string]$s, [int]$def)
+            if ($s -match '^(\d{1,2}):(\d{2})$') { return ([int]$Matches[1] * 100 + [int]$Matches[2]) }
+            return $def
+        }
+        $startHm = & $parseHm ([string]$q['start']) 30
+        $endHm = & $parseHm ([string]$q['end']) 600
+        if ($startHm -le $endHm) { return ($hm -ge $startHm -and $hm -lt $endHm) }
+        return ($hm -ge $startHm -or $hm -lt $endHm)
+    } catch { return $false }
+}
+
+$HostAddr = 'offline'
+$IsLocalHost = $false
+foreach ($h in $OllamaHosts) {
+    $t = if ($h -eq '127.0.0.1' -or $h -eq 'localhost') { 300 } else { $ConnectMs }
+    if (Test-TcpPort $h $Port $t) {
+        $HostAddr = $h
+        if ($h -eq '127.0.0.1' -or $h -eq 'localhost') { $IsLocalHost = $true }
+        break
+    }
+}
+$Url = "http://${HostAddr}:${Port}/api/chat"
+$JobId = [Guid]::NewGuid().ToString('N').Substring(0, 12)
+$JobStartUtc = [DateTimeOffset]::UtcNow
+
+if ($StdinJson) {
+    $rawStdin = [Console]::In.ReadToEnd()
+    if (-not [string]::IsNullOrWhiteSpace($rawStdin)) {
+        $inObj = $serializer.DeserializeObject($rawStdin)
+        if ($inObj) {
+            if ($inObj.ContainsKey('prompt') -and $null -ne $inObj['prompt']) { $Prompt = [string]$inObj['prompt'] }
+            if ($inObj.ContainsKey('systemPrompt') -and $null -ne $inObj['systemPrompt']) { $SystemPrompt = [string]$inObj['systemPrompt'] }
+            if ($inObj.ContainsKey('files') -and $inObj['files']) { $Files = @($inObj['files'] | ForEach-Object { [string]$_ }) }
+            if ($inObj.ContainsKey('searchDir') -and $null -ne $inObj['searchDir']) { $SearchDir = [string]$inObj['searchDir'] }
+            if ($inObj.ContainsKey('pattern') -and $null -ne $inObj['pattern']) { $Pattern = [string]$inObj['pattern'] }
+            if ($inObj.ContainsKey('gitDiff') -and $inObj['gitDiff']) { $GitDiff = [switch]$true }
+            if ($inObj.ContainsKey('repoDir') -and $null -ne $inObj['repoDir']) { $RepoDir = [string]$inObj['repoDir'] }
+            if ($inObj.ContainsKey('staged') -and $inObj['staged']) { $Staged = [switch]$true }
+            if ($inObj.ContainsKey('command') -and $null -ne $inObj['command']) { $Command = [string]$inObj['command'] }
+            if ($inObj.ContainsKey('cwd') -and $null -ne $inObj['cwd']) { $Cwd = [string]$inObj['cwd'] }
+        }
+    }
+} elseif ([string]::IsNullOrWhiteSpace($Prompt) -and -not $GitDiff -and [string]::IsNullOrWhiteSpace($Command) -and [string]::IsNullOrWhiteSpace($SearchDir) -and (-not $Files -or $Files.Count -eq 0)) {
+    if ([Console]::IsInputRedirected) {
+        $Prompt = [Console]::In.ReadToEnd()
+    }
+}
+$ModeTag = 'prompt'
+if (-not [string]::IsNullOrWhiteSpace($SearchDir) -and -not [string]::IsNullOrWhiteSpace($Pattern)) {
+    $ModeTag = 'search'
+    $rgCmd = Get-Command rg -ErrorAction SilentlyContinue
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        if ($rgCmd) {
+            $searchOut = (& rg -n --max-count 50 --no-heading $Pattern $SearchDir 2>&1 | Out-String)
+        } else {
+            try {
+                $searchOut = (Get-ChildItem -Path $SearchDir -Recurse -File -ErrorAction SilentlyContinue | Select-String -Pattern $Pattern -ErrorAction Stop | Select-Object -First 100 | ForEach-Object { "$($_.Path):$($_.LineNumber):$($_.Line)" }) -join "`n"
+            } catch {
+                $searchOut = (Get-ChildItem -Path $SearchDir -Recurse -File -ErrorAction SilentlyContinue | Select-String -SimpleMatch -Pattern $Pattern -ErrorAction SilentlyContinue | Select-Object -First 100 | ForEach-Object { "$($_.Path):$($_.LineNumber):$($_.Line)" }) -join "`n"
+            }
+        }
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if ([string]::IsNullOrWhiteSpace($searchOut)) { $searchOut = '(no matches)' }
+    if ($searchOut.Length -gt 24000) { $searchOut = $searchOut.Substring(0, 24000) + "`n...(truncated)" }
+    $Prompt = "$Prompt`n`n=== SEARCH ($Pattern in $SearchDir) ===`n$searchOut"
+} elseif ($GitDiff) {
+    $ModeTag = 'diff'
+    $diffArgs = @('-C', $RepoDir, 'diff')
+    if ($Staged) { $diffArgs += '--staged' }
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $diffOut = (& git @diffArgs 2>&1 | Out-String)
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if ([string]::IsNullOrWhiteSpace($diffOut)) { $diffOut = '(empty diff)' }
+    if ($diffOut.Length -gt 24000) { $diffOut = $diffOut.Substring(0, 24000) + "`n...(truncated)" }
+    if ([string]::IsNullOrWhiteSpace($Prompt)) { $Prompt = 'Summarize and review this git diff concisely.' }
+    $Prompt = "$Prompt`n`n=== GIT DIFF ===`n$diffOut"
+} elseif (-not [string]::IsNullOrWhiteSpace($Command)) {
+    $ModeTag = 'triage'
+    Push-Location $Cwd
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $cmdCode = 0
+    try {
+        $global:LASTEXITCODE = 0
+        $cmdOut = (Invoke-Expression $Command 2>&1 | Out-String)
+        if (-not $?) { $cmdCode = 1 } elseif ($null -ne $global:LASTEXITCODE -and $global:LASTEXITCODE -ne 0) { $cmdCode = $global:LASTEXITCODE }
+    } catch {
+        $cmdOut = ($_ | Out-String)
+        $cmdCode = 1
+    } finally {
+        $ErrorActionPreference = $prevEap
+        Pop-Location
+    }
+    if ($cmdOut.Length -gt 24000) { $cmdOut = $cmdOut.Substring(0, 24000) + "`n...(truncated)" }
+    if ([string]::IsNullOrWhiteSpace($Prompt)) { $Prompt = "Triage this command output (exit code $cmdCode) concisely." }
+    $Prompt = "$Prompt`n`n=== COMMAND ($Command, exit=$cmdCode) ===`n$cmdOut"
+}
+
+if (-not [string]::IsNullOrWhiteSpace($FilesJson)) {
+    $parsedFiles = $serializer.DeserializeObject($FilesJson)
+    if ($parsedFiles) {
+        $Files = @($parsedFiles | ForEach-Object { [string]$_ })
+    }
+} elseif ($Files.Count -eq 1 -and $Files[0] -match ',' -and -not (Test-Path -LiteralPath $Files[0])) {
+    $Files = @($Files[0] -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+}
+if ($Files -and $Files.Count -gt 0) {
+    $ModeTag = 'files'
+    $fileBlocks = New-Object System.Collections.Generic.List[string]
+    foreach ($f in $Files) {
+        if ([string]::IsNullOrWhiteSpace($f)) { continue }
+        if (-not (Test-Path -LiteralPath $f)) {
+            Fail 2 "file not found: $f"
+        }
+        $content = Get-Content -LiteralPath $f -Raw -Encoding UTF8
+        $fileBlocks.Add("=== FILE: $f ===`n$content")
+    }
+    if ($fileBlocks.Count -gt 0) {
+        $joinedFiles = ($fileBlocks -join "`n`n")
+        if ([string]::IsNullOrWhiteSpace($Prompt)) {
+            $Prompt = $joinedFiles
+        } else {
+            $Prompt = "$Prompt`n`n$joinedFiles"
+        }
+    }
+}
+if ([string]::IsNullOrWhiteSpace($Prompt)) {
+    Fail 2 'empty prompt'
+}
+
+$bytes = [Text.Encoding]::UTF8.GetByteCount($Prompt)
+$httpSeconds = [int][Math]::Ceiling($bytes / 80.0) + 10
+# 10 minutes. A long generation must be allowed to finish. Timeout stays a failure.
+if ($httpSeconds -lt 600) { $httpSeconds = 600 }
+if ($httpSeconds -gt 1800) { $httpSeconds = 1800 }
+
+function Write-ReuseMiss([string]$Reason) {
+    try {
+        $dir = Join-Path $PSScriptRoot 'state'
+        if (-not (Test-Path -LiteralPath $dir)) {
+            New-Item -ItemType Directory -Path $dir | Out-Null
+        }
+        $now = [TimeZoneInfo]::ConvertTime([DateTimeOffset]::UtcNow, [TimeZoneInfo]::FindSystemTimeZoneById('China Standard Time'))
+        $line = $now.ToString('yyyy-MM-dd HH:mm:ss zzz') + ' miss ' + $Reason
+        Add-Content -Path (Join-Path $dir 'reuse-miss.log') -Value $line -Encoding utf8
+    } catch { }
+}
+
+function Get-ReuseResult([string]$Text) {
+    return $null
+}
+
+function Get-TaskSummary([string]$RawPrompt, [string]$Mode) {
+    $first = ($RawPrompt -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
+    if ([string]::IsNullOrWhiteSpace($first)) { $first = "$Mode task" }
+    $clean = ($first -replace '\s+', ' ').Trim()
+    if ($clean.Length -gt 90) { $clean = $clean.Substring(0, 87) + '...' }
+    return $clean
+}
+
+function Get-PlainEnglishSummary([string]$RawPrompt, [string]$Mode, [string]$Fallback) {
+    try {
+        $snippet = if ($RawPrompt.Length -gt 450) { $RawPrompt.Substring(0, 450) } else { $RawPrompt }
+        $sumPayload = $serializer.Serialize(@{
+            model    = $Model
+            messages = @(@{
+                role    = 'user'
+                content = "In 5-10 words of plain English (past tense, e.g. 'Summarized serial driver reliability fixes'), state what this task did. Output ONLY that one short phrase.`n`nMode: $Mode`nPrompt: $snippet"
+            })
+            stream   = $false
+            think    = $false
+            options  = @{ temperature = 0; num_predict = 28 }
+        })
+        $r = Invoke-Completion $sumPayload 2500
+        if ($r.Ok -and -not [string]::IsNullOrWhiteSpace($r.Body)) {
+            $p = $serializer.DeserializeObject([string]$r.Body)
+            if ($p -and $p.ContainsKey('message') -and $p['message'] -and $p['message']['content']) {
+                $line = ([string]$p['message']['content'] -replace '\s+', ' ').Trim().Trim('"')
+                if (-not [string]::IsNullOrWhiteSpace($line)) {
+                    if ($line.Length -gt 90) { $line = $line.Substring(0, 87) + '...' }
+                    return $line
+                }
+            }
+        }
+    } catch { }
+    return $Fallback
+}
+
+function Send-TelemetryEvent([string]$PathSuffix, [hashtable]$Obj) {
+    try {
+        if ($HostAddr -eq 'offline') { return }
+        $uri = "http://${HostAddr}:${TelemetryPort}${PathSuffix}"
+        $req = [System.Net.HttpWebRequest]::Create($uri)
+        $req.Method = 'POST'
+        $req.ContentType = 'application/json; charset=utf-8'
+        $req.Timeout = 300
+        $req.ReadWriteTimeout = 300
+        $req.Proxy = $null
+        $req.KeepAlive = $false
+        $bodyBytes = [Text.Encoding]::UTF8.GetBytes($serializer.Serialize($Obj))
+        $req.ContentLength = $bodyBytes.Length
+        $s = $req.GetRequestStream()
+        try { $s.Write($bodyBytes, 0, $bodyBytes.Length) } finally { $s.Close() }
+        $resp = $req.GetResponse()
+        $resp.Close()
+    } catch { }
+}
+
+function Write-TelemetryRecord([hashtable]$Rec) {
+    try {
+        $dir = Join-Path $PSScriptRoot 'state'
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        $line = $serializer.Serialize($Rec)
+        Add-Content -Path (Join-Path $dir 'telemetry.jsonl') -Value $line -Encoding utf8
+    } catch { }
+    Send-TelemetryEvent '/ingest/finish' $Rec
+}
+
+function Write-UsageLog([string]$Mode, [int]$PromptBytes, [int]$ReplyBytes) {
+    try {
+        $dir = Join-Path $PSScriptRoot 'state'
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        $now = [TimeZoneInfo]::ConvertTime([DateTimeOffset]::UtcNow, [TimeZoneInfo]::FindSystemTimeZoneById('China Standard Time'))
+        $line = "$($now.ToString('yyyy-MM-dd HH:mm:ss zzz'))`t$env:COMPUTERNAME`t$HostAddr`t$Mode`t$PromptBytes`t$ReplyBytes"
+        Add-Content -Path (Join-Path $dir 'usage.log') -Value $line -Encoding utf8
+        if ($env:LOCAL_AIDE_BACKGROUND -ne '1') {
+            Set-Content -Path (Join-Path $dir 'last-call.txt') -Value $now.ToString('o') -Encoding utf8 -NoNewline
+        }
+    } catch { }
+}
+
+function Get-PromptHash([string]$Mdl, [string]$Sys, [string]$Usr) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $raw = [Text.Encoding]::UTF8.GetBytes("$($Mdl.Length):$Mdl|$($Sys.Length):$Sys|$($Usr.Length):$Usr")
+        $hashBytes = $sha.ComputeHash($raw)
+        return ([BitConverter]::ToString($hashBytes) -replace '-', '').ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+$cacheDir = Join-Path (Join-Path $PSScriptRoot 'state') 'cache'
+$cacheHash = Get-PromptHash $Model $SystemPrompt $Prompt
+$cacheFile = Join-Path $cacheDir "$cacheHash.txt"
+if (Test-Path -LiteralPath $cacheFile) {
+    $rawCache = Get-Content -LiteralPath $cacheFile -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
+    if ($null -ne $rawCache) {
+        $cachedText = $rawCache.TrimEnd()
+        if (-not [string]::IsNullOrWhiteSpace($cachedText)) {
+            $replyBytes = [Text.Encoding]::UTF8.GetByteCount($cachedText)
+            $durMs = [int][Math]::Max(1, ([DateTimeOffset]::UtcNow - $JobStartUtc).TotalMilliseconds)
+            $pTok = [int][Math]::Max(1, [Math]::Round($bytes / 4.0))
+            $cTok = [int][Math]::Max(1, [Math]::Round($replyBytes / 4.0))
+            Write-UsageLog "cache-hit:$ModeTag" $bytes $replyBytes
+            Write-TelemetryRecord @{
+                ts               = [DateTimeOffset]::UtcNow.ToString('o')
+                jobId            = $JobId
+                sourceHost       = $env:COMPUTERNAME
+                targetHost       = $HostAddr
+                model            = $Model
+                mode             = $ModeTag
+                summary          = (Get-TaskSummary $Prompt $ModeTag)
+                promptTokens     = $pTok
+                completionTokens = $cTok
+                tokensPerSec     = 0.0
+                durationMs       = $durMs
+                cacheHit         = $true
+                status           = 'done'
+            }
+            [Console]::Out.WriteLine($cachedText)
+            exit 0
+        }
+    }
+}
+
+if (Test-QuietHours) {
+    Fail 1 'quiet hours active'
+}
+if ($HostAddr -eq 'offline') {
+    Fail 1 ("configured Ollama hosts unreachable on port ${Port}: " + ($OllamaHosts -join ', '))
+}
+
+$reused = Get-ReuseResult $Prompt
+if (-not [string]::IsNullOrWhiteSpace($reused)) {
+    $replyBytes = [Text.Encoding]::UTF8.GetByteCount($reused)
+    Write-UsageLog "reuse:$ModeTag" $bytes $replyBytes
+    [Console]::Out.WriteLine($reused)
+    exit 0
+}
+
+$messages = @()
+if (-not [string]::IsNullOrWhiteSpace($SystemPrompt)) {
+    $messages += @{ role = 'system'; content = $SystemPrompt }
+}
+$messages += @{ role = 'user'; content = $Prompt }
+$payload = @{
+    model    = $Model
+    messages = $messages
+    stream   = $true
+    think    = $false
+    options  = @{ temperature = 0 }
+}
+$json = $serializer.Serialize($payload)
+
+function Acquire-Slot {
+    $slotDir = Join-Path (Join-Path $PSScriptRoot 'state') 'slots'
+    if (-not (Test-Path -LiteralPath $slotDir)) {
+        New-Item -ItemType Directory -Path $slotDir -Force | Out-Null
+    }
+    $deadline = [DateTime]::UtcNow.AddMinutes(10)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        foreach ($idx in 1..$MaxSlots) {
+            $slotPath = Join-Path $slotDir "slot-$idx.lock"
+            if (Test-Path -LiteralPath $slotPath) {
+                try {
+                    $item = Get-Item -LiteralPath $slotPath -ErrorAction Stop
+                    $age = ([DateTime]::UtcNow - $item.LastWriteTimeUtc).TotalMinutes
+                    $stale = $age -gt 95
+                    if (-not $stale) {
+                        $owner = (Get-Content -LiteralPath $slotPath -Raw -ErrorAction SilentlyContinue)
+                        if ($owner -match "^$([regex]::Escape($env:COMPUTERNAME)):(\d+)") {
+                            $ownerPid = [int]$Matches[1]
+                            if (-not (Get-Process -Id $ownerPid -ErrorAction SilentlyContinue)) { $stale = $true }
+                        }
+                    }
+                    if ($stale) { Remove-Item -LiteralPath $slotPath -Force -ErrorAction SilentlyContinue }
+                } catch { }
+            }
+            try {
+                $fs = [System.IO.File]::Open($slotPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+                $info = [Text.Encoding]::UTF8.GetBytes("$env:COMPUTERNAME`:$PID`n")
+                $fs.Write($info, 0, $info.Length)
+                $fs.Close()
+                return $slotPath
+            } catch [System.IO.IOException] {
+                # Slot in use
+            }
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    return $null
+}
+
+function Release-Slot([string]$SlotPath) {
+    if (-not [string]::IsNullOrWhiteSpace($SlotPath)) {
+        Remove-Item -LiteralPath $SlotPath -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Invoke-Completion([string]$BodyJson, [int]$TimeoutMs) {
+    $request = [System.Net.HttpWebRequest]::Create($Url)
+    $request.Method = 'POST'
+    $request.ContentType = 'application/json; charset=utf-8'
+    $request.Accept = 'application/json'
+    $request.Timeout = $TimeoutMs
+    $request.ReadWriteTimeout = $TimeoutMs
+    $request.Proxy = $null
+    $request.KeepAlive = $false
+    $request.ServicePoint.Expect100Continue = $false
+    $payloadBytes = [Text.Encoding]::UTF8.GetBytes($BodyJson)
+    $request.ContentLength = $payloadBytes.Length
+    try {
+        $requestStream = $request.GetRequestStream()
+        try {
+            $requestStream.Write($payloadBytes, 0, $payloadBytes.Length)
+        } finally {
+            $requestStream.Close()
+        }
+        $response = $request.GetResponse()
+    } catch {
+        $ex = $_.Exception
+        while ($ex.InnerException -and $ex -isnot [System.Net.WebException]) {
+            $ex = $ex.InnerException
+        }
+        $httpResponse = $null
+        if ($ex -is [System.Net.WebException]) { $httpResponse = $ex.Response }
+        $errBody = ''
+        $status = 0
+        if ($httpResponse) {
+            $status = [int]$httpResponse.StatusCode
+            $reader = New-Object System.IO.StreamReader($httpResponse.GetResponseStream())
+            try { $errBody = $reader.ReadToEnd() } finally { $reader.Close(); $httpResponse.Close() }
+        } else {
+            $errBody = [string]$ex.Message
+        }
+        return @{ Ok = $false; Status = $status; Body = $errBody }
+    }
+    $okReader = New-Object System.IO.StreamReader($response.GetResponseStream(), [Text.Encoding]::UTF8)
+    try {
+        $okBody = $okReader.ReadToEnd()
+    } finally {
+        $okReader.Close()
+        $response.Close()
+    }
+    return @{ Ok = $true; Status = 200; Body = $okBody }
+}
+
+function Invoke-StreamingCompletion([string]$BodyJson, [int]$TimeoutMs) {
+    $request = [System.Net.HttpWebRequest]::Create($Url)
+    $request.Method = 'POST'
+    $request.ContentType = 'application/json; charset=utf-8'
+    $request.Accept = 'application/x-ndjson'
+    $request.Timeout = $TimeoutMs
+    $request.ReadWriteTimeout = $TimeoutMs
+    $request.Proxy = $null
+    $request.KeepAlive = $false
+    $request.ServicePoint.Expect100Continue = $false
+    $payloadBytes = [Text.Encoding]::UTF8.GetBytes($BodyJson)
+    $request.ContentLength = $payloadBytes.Length
+    try {
+        $requestStream = $request.GetRequestStream()
+        try { $requestStream.Write($payloadBytes, 0, $payloadBytes.Length) } finally { $requestStream.Close() }
+        $response = $request.GetResponse()
+    } catch {
+        $ex = $_.Exception
+        while ($ex.InnerException -and $ex -isnot [System.Net.WebException]) { $ex = $ex.InnerException }
+        $httpResponse = $null
+        if ($ex -is [System.Net.WebException]) { $httpResponse = $ex.Response }
+        $errBody = ''
+        $status = 0
+        if ($httpResponse) {
+            $status = [int]$httpResponse.StatusCode
+            $reader = New-Object System.IO.StreamReader($httpResponse.GetResponseStream())
+            try { $errBody = $reader.ReadToEnd() } finally { $reader.Close(); $httpResponse.Close() }
+        } else {
+            $errBody = [string]$ex.Message
+        }
+        return @{ Ok = $false; Status = $status; Body = $errBody }
+    }
+
+    $sb = New-Object System.Text.StringBuilder
+    $evalCount = 0
+    $evalDuration = 0.0
+    $promptEvalCount = 0
+    $tokChunks = 0
+    $streamSw = [Diagnostics.Stopwatch]::StartNew()
+    $lastTickMs = 0L
+    $reader = New-Object System.IO.StreamReader($response.GetResponseStream(), [Text.Encoding]::UTF8)
+    try {
+        while ($null -ne ($line = $reader.ReadLine())) {
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            $chunk = $null
+            try { $chunk = $serializer.DeserializeObject($line) } catch { continue }
+            if (-not $chunk) { continue }
+            if ($chunk.ContainsKey('message') -and $chunk['message'] -and $chunk['message']['content']) {
+                [void]$sb.Append([string]$chunk['message']['content'])
+                $tokChunks++
+            }
+            if ($streamSw.ElapsedMilliseconds - $lastTickMs -ge 500 -and $tokChunks -gt 0) {
+                $lastTickMs = $streamSw.ElapsedMilliseconds
+                $liveTps = [Math]::Round($tokChunks / [Math]::Max(0.1, $streamSw.Elapsed.TotalSeconds), 1)
+                Send-TelemetryEvent '/ingest/tick' @{ jobId = $JobId; tokensPerSec = $liveTps }
+            }
+            if ($chunk.ContainsKey('done') -and $chunk['done'] -eq $true) {
+                if ($chunk.ContainsKey('eval_count') -and $chunk['eval_count']) { $evalCount = [int]$chunk['eval_count'] }
+                if ($chunk.ContainsKey('eval_duration') -and $chunk['eval_duration']) { $evalDuration = [double]$chunk['eval_duration'] }
+                if ($chunk.ContainsKey('prompt_eval_count') -and $chunk['prompt_eval_count']) { $promptEvalCount = [int]$chunk['prompt_eval_count'] }
+            }
+        }
+    } finally {
+        $reader.Close()
+        $response.Close()
+    }
+    $assembled = $serializer.Serialize(@{
+        message           = @{ role = 'assistant'; content = $sb.ToString() }
+        eval_count        = $evalCount
+        eval_duration     = $evalDuration
+        prompt_eval_count = $promptEvalCount
+    })
+    return @{ Ok = $true; Status = 200; Body = $assembled }
+}
+
+$slotPath = Acquire-Slot
+if (-not $slotPath) {
+    Fail 1 'all 3 local-aide slots busy (timeout)'
+}
+$slotNum = 0
+if ($slotPath -match 'slot-(\d+)\.lock$') { $slotNum = [int]$Matches[1] }
+$taskSummary = Get-TaskSummary $Prompt $ModeTag
+Send-TelemetryEvent '/ingest/start' @{
+    ts         = [DateTimeOffset]::UtcNow.ToString('o')
+    jobId      = $JobId
+    slot       = $slotNum
+    sourceHost = $env:COMPUTERNAME
+    targetHost = $HostAddr
+    model      = $Model
+    mode       = $ModeTag
+    summary    = $taskSummary
+    status     = 'running'
+}
+$genSw = [Diagnostics.Stopwatch]::StartNew()
+try {
+    $timeoutMs = $httpSeconds * 1000
+    $result = $null
+    foreach ($attempt in 1..3) {
+        $result = Invoke-StreamingCompletion $json $timeoutMs
+        if ($result.Ok -and -not (Test-CanceledMessage ([string]$result.Body))) { break }
+        if ($result.Status -ge 400 -and $result.Status -lt 500) { break }
+    }
+} finally {
+    $genSw.Stop()
+    Release-Slot $slotPath
+}
+if (-not $result.Ok) {
+    Write-TelemetryRecord @{
+        ts               = [DateTimeOffset]::UtcNow.ToString('o')
+        jobId            = $JobId
+        slot             = $slotNum
+        sourceHost       = $env:COMPUTERNAME
+        targetHost       = $HostAddr
+        model            = $Model
+        mode             = $ModeTag
+        summary          = $taskSummary
+        promptTokens     = [int][Math]::Round($bytes / 4.0)
+        completionTokens = 0
+        tokensPerSec     = 0.0
+        durationMs       = [int]$genSw.ElapsedMilliseconds
+        cacheHit         = $false
+        status           = 'error'
+    }
+    if (Test-CanceledMessage ([string]$result.Body)) {
+        Fail 1 'model request did not finish'
+    }
+    if ($result.Status -gt 0) {
+        $snippet = [string]$result.Body
+        if ($snippet.Length -gt 300) { $snippet = $snippet.Substring(0, 300) }
+        Fail 1 "HTTP $($result.Status) $snippet"
+    }
+    $detail = [string]$result.Body
+    if ([string]::IsNullOrWhiteSpace($detail)) { $detail = 'model request failed' }
+    Fail 1 $detail
+}
+
+$body = [string]$result.Body
+$parsed = $serializer.DeserializeObject($body)
+$message = $null
+if ($parsed -and $parsed.ContainsKey('message') -and $parsed['message']) {
+    $message = $parsed['message']
+} elseif ($parsed -and $parsed.ContainsKey('choices') -and $parsed['choices'] -and $parsed['choices'].Count -ge 1) {
+    $message = $parsed['choices'][0]['message']
+}
+if (-not $message) {
+    Fail 1 'response had no message'
+}
+$reply = $message['content']
+if ($reply -is [System.Collections.IEnumerable] -and $reply -isnot [string]) {
+    $parts = New-Object System.Collections.Generic.List[string]
+    foreach ($part in $reply) {
+        if ($part -is [string]) {
+            $parts.Add($part)
+        } elseif ($part -and $part['text']) {
+            $parts.Add([string]$part['text'])
+        }
+    }
+    $text = ($parts -join '').Trim()
+} else {
+    $text = ([string]$reply).Trim()
+}
+if ([string]::IsNullOrWhiteSpace($text)) {
+    $keys = @()
+    if ($message) {
+        foreach ($key in @($message.Keys)) { $keys += [string]$key }
+    }
+    Fail 1 ("empty completion; message keys: " + ($keys -join ', '))
+}
+if (Test-CanceledMessage $text) {
+    Fail 1 'model request did not finish'
+}
+try {
+    if (-not (Test-Path -LiteralPath $cacheDir)) { New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null }
+    Set-Content -LiteralPath $cacheFile -Value $text -Encoding UTF8 -NoNewline
+} catch { }
+$replyBytes = [Text.Encoding]::UTF8.GetByteCount($text)
+$pTok = if ($parsed.ContainsKey('prompt_eval_count') -and $parsed['prompt_eval_count']) { [int]$parsed['prompt_eval_count'] } else { [int][Math]::Max(1, [Math]::Round($bytes / 4.0)) }
+$cTok = if ($parsed.ContainsKey('eval_count') -and $parsed['eval_count']) { [int]$parsed['eval_count'] } else { [int][Math]::Max(1, [Math]::Round($replyBytes / 4.0)) }
+$tps = 0.0
+if ($parsed.ContainsKey('eval_duration') -and [double]$parsed['eval_duration'] -gt 0 -and $cTok -gt 0) {
+    $tps = [Math]::Round($cTok / ([double]$parsed['eval_duration'] / 1000000000.0), 2)
+} elseif ($genSw.Elapsed.TotalSeconds -gt 0.05 -and $cTok -gt 0) {
+    $tps = [Math]::Round($cTok / $genSw.Elapsed.TotalSeconds, 2)
+}
+$plainSummary = Get-PlainEnglishSummary $Prompt $ModeTag $taskSummary
+Write-UsageLog $ModeTag $bytes $replyBytes
+Write-TelemetryRecord @{
+    ts               = [DateTimeOffset]::UtcNow.ToString('o')
+    jobId            = $JobId
+    slot             = $slotNum
+    sourceHost       = $env:COMPUTERNAME
+    targetHost       = $HostAddr
+    model            = $Model
+    mode             = $ModeTag
+    summary          = $plainSummary
+    promptTokens     = $pTok
+    completionTokens = $cTok
+    tokensPerSec     = $tps
+    durationMs       = [int]$genSw.ElapsedMilliseconds
+    cacheHit         = $false
+    status           = 'done'
+}
+[Console]::Out.WriteLine($text)
+exit 0

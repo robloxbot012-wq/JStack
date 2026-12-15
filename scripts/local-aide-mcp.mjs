@@ -1,0 +1,478 @@
+﻿import { spawn } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, extname, join, relative, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = resolve(__dirname, "..");
+const SCRIPT_PATH = join(ROOT_DIR, "local-aide.ps1");
+const STATE_DIR = join(ROOT_DIR, "state");
+const LAST_CALL_FILE = join(STATE_DIR, "last-call.txt");
+const LAST_SWARM_FILE = join(STATE_DIR, "last-swarm.txt");
+const USAGE_LOG_FILE = join(STATE_DIR, "usage.log");
+const TELEMETRY_FILE = join(STATE_DIR, "telemetry.jsonl");
+const MAX_SKELETON_BYTES = 2 * 1024 * 1024;
+
+const SKIP_DIRS = new Set([
+  "node_modules", ".git", "dist", "build", "out", ".next", ".venv", "venv",
+  "__pycache__", "target", "bin", "obj", ".idea", ".vscode", ".cursor", "coverage"
+]);
+
+const CODE_EXTS = new Set([
+  ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".ps1", ".psm1",
+  ".go", ".rs", ".cs", ".java", ".kt", ".cpp", ".c", ".h", ".hpp", ".md"
+]);
+
+const SYMBOL_REGEXES = [
+  /^\s*(export\s+)?(async\s+)?function\s+([A-Za-z0-9_$]+)\s*\([^)]*\)/,
+  /^\s*(export\s+)?(default\s+)?(abstract\s+)?(class|interface|type|enum|struct|trait)\s+([A-Za-z0-9_$]+)/,
+  /^\s*(export\s+)?const\s+([A-Za-z0-9_$]+)\s*(?::[^=]+)?=\s*(async\s+)?(\([^)]*\)|[A-Za-z0-9_$]+)(?:\s*:\s*[^=>{]+)?\s*=>/,
+  /^\s*(async\s+)?def\s+([A-Za-z0-9_]+)\s*\([^)]*\)/,
+  /^\s*function\s+([A-Za-z0-9_-]+)\s*(\([^)]*\))?/,
+  /^\s*param\s*\(/i,
+  /^\s*(pub\s+)?(async\s+)?fn\s+([A-Za-z0-9_]+)/,
+  /^\s*func\s+(\([^)]+\)\s*)?([A-Za-z0-9_]+)\s*\(/,
+  /^\s*(public|private|protected|internal)\s+(static\s+)?(async\s+)?[A-Za-z0-9_<>\[\]]+\s+([A-Za-z0-9_]+)\s*\(/,
+  /^\s*#{1,3}\s+.+/,
+];
+
+function recordLocalTool(mode, inBytes, outBytes, summary = "") {
+  try {
+    mkdirSync(STATE_DIR, { recursive: true });
+    const now = new Date().toISOString();
+    writeFileSync(LAST_CALL_FILE, now, "utf8");
+    const host = process.env.COMPUTERNAME || "local";
+    const line = `${now}\t${host}\tin-process\t${mode}\t${inBytes}\t${outBytes}\n`;
+    appendFileSync(USAGE_LOG_FILE, line, "utf8");
+    const rec = {
+      ts: now,
+      jobId: Math.random().toString(16).slice(2, 14),
+      slot: 0,
+      sourceHost: host,
+      targetHost: "in-process",
+      model: "zero-llm-parser",
+      mode,
+      summary: (summary || `${mode} scan`).slice(0, 90),
+      promptTokens: Math.max(1, Math.round(inBytes / 4)),
+      completionTokens: Math.max(1, Math.round(outBytes / 4)),
+      tokensPerSec: 0,
+      durationMs: 15,
+      cacheHit: false,
+      status: "done",
+    };
+    appendFileSync(TELEMETRY_FILE, JSON.stringify(rec) + "\n", "utf8");
+  } catch {}
+}
+
+function defaultWorkspace() {
+  return process.env.WORKSPACE_FOLDER || process.env.CURSOR_WORKSPACE || process.cwd();
+}
+
+function extractSkeleton(filePath, maxLines = 120) {
+  if (!existsSync(filePath)) return `=== ${filePath} (not found) ===`;
+  const st = statSync(filePath);
+  if (!st.isFile()) return `=== ${filePath} (not a file) ===`;
+  if (st.size > MAX_SKELETON_BYTES) return `=== ${filePath} (skipped: ${(st.size / 1048576).toFixed(1)}MB > 2MB) ===`;
+  const lines = readFileSync(filePath, "utf8").split(/\r?\n/);
+  const out = [`=== SKELETON: ${filePath} (${lines.length} lines) ===`];
+  let count = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (SYMBOL_REGEXES.some((re) => re.test(line))) {
+      out.push(`L${i + 1}: ${line.trimEnd().slice(0, 140)}`);
+      count++;
+      if (count >= maxLines) {
+        out.push(`... (truncated at ${maxLines} symbols)`);
+        break;
+      }
+    }
+  }
+  if (count === 0) {
+    out.push(`(no top-level symbols matched; preview first 15 lines)`);
+    for (let i = 0; i < Math.min(15, lines.length); i++) {
+      out.push(`L${i + 1}: ${lines[i].trimEnd().slice(0, 140)}`);
+    }
+  }
+  return out.join("\n");
+}
+
+function buildRepoMap(rootDir, maxFiles = 80) {
+  if (!existsSync(rootDir)) return `Directory not found: ${rootDir}`;
+  const files = [];
+  const queue = [rootDir];
+  while (queue.length > 0 && files.length < maxFiles) {
+    const dir = queue.shift();
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (files.length >= maxFiles) break;
+      if (ent.isDirectory()) {
+        if (!SKIP_DIRS.has(ent.name)) queue.push(join(dir, ent.name));
+      } else if (ent.isFile()) {
+        const ext = extname(ent.name).toLowerCase();
+        if (CODE_EXTS.has(ext)) files.push(join(dir, ent.name));
+      }
+    }
+  }
+  const blocks = [`=== REPOMAP: ${rootDir} (${files.length} files) ===`];
+  for (const f of files) {
+    try {
+      const st = statSync(f);
+      if (st.size > 512 * 1024) continue;
+      const lines = readFileSync(f, "utf8").split(/\r?\n/);
+      const syms = [];
+      for (let i = 0; i < lines.length && syms.length < 12; i++) {
+        const l = lines[i];
+        if (SYMBOL_REGEXES.some((re) => re.test(l))) {
+          syms.push(`L${i + 1}:${l.trim().slice(0, 80)}`);
+        }
+      }
+      const rel = relative(rootDir, f) || f;
+      blocks.push(`${rel} (${lines.length}L)${syms.length ? " -> " + syms.join(" | ") : ""}`);
+    } catch {}
+  }
+  return blocks.join("\n");
+}
+
+function send(msg) {
+  process.stdout.write(JSON.stringify(msg) + "\n");
+}
+
+function runPsJson(payloadObj) {
+  return new Promise((resolvePromise) => {
+    try {
+      const child = spawn(
+        "powershell.exe",
+        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", SCRIPT_PATH, "-StdinJson"],
+        { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }
+      );
+      let stdout = "";
+      let stderr = "";
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try { child.kill(); } catch {}
+          resolvePromise({ isError: true, text: "local-aide timed out after 600s" });
+        }
+      }, 600000);
+
+      child.stdout.on("data", (d) => { stdout += d.toString("utf8"); });
+      child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+      child.on("error", (err) => {
+        clearTimeout(timer);
+        if (!settled) {
+          settled = true;
+          resolvePromise({ isError: true, text: err.message || "spawn failed" });
+        }
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        if (code !== 0) {
+          resolvePromise({ isError: true, text: (stderr || stdout || `exit ${code}`).trim() });
+        } else {
+          resolvePromise({ isError: false, text: stdout.trimEnd() });
+        }
+      });
+      child.stdin.write(JSON.stringify(payloadObj), "utf8");
+      child.stdin.end();
+    } catch (err) {
+      resolvePromise({ isError: true, text: err?.message || "local-aide spawn error" });
+    }
+  });
+}
+
+const TOOLS = [
+  {
+    name: "local_aide",
+    description:
+      "MANDATORY token-saver: Route bulk file reading (via files[]), code drafting, unit tests, refactoring diffs, summarize, reword, classify, extract, translate, name, outline, list, shorten, and status sentences to your local Ollama model.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", description: "The task/prompt to send to your local Ollama model." },
+        files: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional file paths to read locally on disk without loading them into cloud context.",
+        },
+        systemPrompt: { type: "string", description: "Optional system prompt for the local model." },
+      },
+      required: ["prompt"],
+    },
+  },
+  {
+    name: "local_skeleton",
+    description:
+      "Instant zero-LLM structural outline: Returns imports, classes, functions, headings, and exact line numbers for files (3x-10x smaller than full reads). Use before surgical narrow-range read_file edits.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        files: { type: "array", items: { type: "string" }, description: "File paths to outline." },
+        maxLines: { type: "number", description: "Max symbols per file (default 120)." },
+      },
+      required: ["files"],
+    },
+  },
+  {
+    name: "local_repomap",
+    description:
+      "Instant zero-LLM repository symbol map: Lists source files and top-level symbols in a directory so the cloud model navigates directly to target files without exploratory search/read loops.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        dir: { type: "string", description: "Directory path to map." },
+        maxFiles: { type: "number", description: "Maximum files to include (default 80)." },
+      },
+      required: ["dir"],
+    },
+  },
+  {
+    name: "local_search",
+    description:
+      "Zero-cloud-token codebase search: Runs rg/Select-String locally in searchDir for pattern and summarizes matches via your local Ollama model.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        searchDir: { type: "string", description: "Directory to search." },
+        pattern: { type: "string", description: "Regex or text pattern to search for." },
+        prompt: { type: "string", description: "What to extract or summarize from the matches." },
+      },
+      required: ["searchDir", "pattern", "prompt"],
+    },
+  },
+  {
+    name: "local_diff",
+    description:
+      "Zero-cloud-token git diff review: Runs git diff locally in repoDir and summarizes/reviews via your local Ollama model.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        repoDir: { type: "string", description: "Git repository directory." },
+        staged: { type: "boolean", description: "If true, inspect staged changes (--staged)." },
+        prompt: { type: "string", description: "Optional review/commit-message instructions." },
+      },
+    },
+  },
+  {
+    name: "local_run_triage",
+    description:
+      "Zero-cloud-token build/test triage: Runs a command locally in cwd and has your local Ollama model triage long output or errors.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        command: { type: "string", description: "PowerShell command to execute locally." },
+        cwd: { type: "string", description: "Working directory." },
+        prompt: { type: "string", description: "Optional triage instructions." },
+      },
+      required: ["command"],
+    },
+  },
+  {
+    name: "local_compact",
+    description:
+      "Context compactor: Uses your local Ollama model to compress long text, logs, or /swarm worker handoffs into a dense <=200-token summary.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        text: { type: "string", description: "Long context or handoff text to compact." },
+        goal: { type: "string", description: "What facts/decisions must be preserved." },
+      },
+      required: ["text"],
+    },
+  },
+  {
+    name: "local_swarm",
+    description:
+      "MANDATORY /swarm first step: Runs up to 3 parallel local Ollama workers with zero cloud worker tokens. Always call this BEFORE spawning any cloud swarm workers.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        tasks: {
+          type: "array",
+          description: "List of worker tasks (runs up to 3 concurrently on your local Ollama model).",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string", description: "Worker role/name." },
+              prompt: { type: "string", description: "Task prompt for this local worker." },
+              files: { type: "array", items: { type: "string" }, description: "Optional local file paths to read." },
+            },
+            required: ["prompt"],
+          },
+        },
+        systemPrompt: { type: "string", description: "Optional shared system prompt for all local workers." },
+      },
+      required: ["tasks"],
+    },
+  },
+];
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+
+rl.on("line", async (line) => {
+  if (!line.trim()) return;
+  let req;
+  try {
+    req = JSON.parse(line);
+  } catch {
+    return;
+  }
+
+  const { id, method, params } = req;
+
+  if (method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id,
+      result: {
+        protocolVersion: "2024-11-05",
+        capabilities: { tools: {} },
+        serverInfo: { name: "local-aide", version: "3.1.0" },
+      },
+    });
+    return;
+  }
+
+  if (method === "notifications/initialized" || id === undefined) return;
+
+  if (method === "tools/list") {
+    send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
+    return;
+  }
+
+  if (method === "tools/call") {
+    try {
+      const a = params?.arguments ?? {};
+      const name = params?.name;
+
+      if (name === "local_skeleton") {
+        const files = Array.isArray(a.files) ? a.files.map(String) : [];
+        const maxLines = Number(a.maxLines || 120);
+        const text = files.map((f) => extractSkeleton(f, maxLines)).join("\n\n");
+        const inBytes = files.reduce((acc, f) => {
+          try { return acc + (existsSync(f) ? statSync(f).size : 0); } catch { return acc; }
+        }, 0);
+        recordLocalTool("skeleton", inBytes, Buffer.byteLength(text, "utf8"));
+        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError: false } });
+        return;
+      }
+
+      if (name === "local_repomap") {
+        const dir = String(a.dir || defaultWorkspace());
+        const text = buildRepoMap(dir, Number(a.maxFiles || 80));
+        recordLocalTool("repomap", Buffer.byteLength(dir, "utf8"), Buffer.byteLength(text, "utf8"));
+        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError: false } });
+        return;
+      }
+
+      if (name === "local_swarm") {
+        const tasks = Array.isArray(a.tasks) ? a.tasks : [];
+        if (tasks.length === 0) {
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "local_swarm: empty tasks array" }], isError: true } });
+          return;
+        }
+        const sysPrompt = String(a.systemPrompt ?? "");
+        const results = [];
+        for (let i = 0; i < tasks.length; i += 3) {
+          const batch = tasks.slice(i, i + 3);
+          const batchOut = await Promise.all(
+            batch.map(async (t, idx) => {
+              const label = String(t?.name || `local-worker-${i + idx + 1}`);
+              const prompt = String(t?.prompt ?? "").trim();
+              const files = Array.isArray(t?.files) ? t.files.map(String).filter(Boolean) : [];
+              if (!prompt && files.length === 0) return `### ${label}\n[error] empty prompt`;
+              const res = await runPsJson({ prompt, files, systemPrompt: sysPrompt });
+              return `### ${label}${res.isError ? " [error]" : ""}\n${res.text}`;
+            })
+          );
+          results.push(...batchOut);
+        }
+        try {
+          mkdirSync(STATE_DIR, { recursive: true });
+          const now = new Date().toISOString();
+          writeFileSync(LAST_SWARM_FILE, now, "utf8");
+          writeFileSync(LAST_CALL_FILE, now, "utf8");
+        } catch {}
+        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: results.join("\n\n") }], isError: false } });
+        return;
+      }
+
+      let psPayload = null;
+      if (name === "local_aide") {
+        const prompt = String(a.prompt ?? "").trim();
+        const files = Array.isArray(a.files) ? a.files.map(String).filter(Boolean) : [];
+        if (!prompt && files.length === 0) {
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "local_aide: empty prompt" }], isError: true } });
+          return;
+        }
+        psPayload = { prompt, files, systemPrompt: String(a.systemPrompt ?? "") };
+      } else if (name === "local_search") {
+        const pattern = String(a.pattern ?? "").trim();
+        if (!pattern) {
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "local_search: empty pattern" }], isError: true } });
+          return;
+        }
+        psPayload = {
+          searchDir: String(a.searchDir || defaultWorkspace()),
+          pattern,
+          prompt: String(a.prompt ?? "").trim() || "Summarize matches.",
+        };
+      } else if (name === "local_diff") {
+        psPayload = {
+          gitDiff: true,
+          repoDir: String(a.repoDir || defaultWorkspace()),
+          staged: Boolean(a.staged),
+          prompt: String(a.prompt ?? "").trim() || "Summarize and review this git diff.",
+        };
+      } else if (name === "local_run_triage") {
+        const command = String(a.command ?? "").trim();
+        if (!command) {
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "local_run_triage: empty command" }], isError: true } });
+          return;
+        }
+        psPayload = {
+          command,
+          cwd: String(a.cwd || defaultWorkspace()),
+          prompt: String(a.prompt ?? "").trim() || "Triage this command output.",
+        };
+      } else if (name === "local_compact") {
+        const rawText = String(a.text ?? "").trim();
+        if (!rawText) {
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "local_compact: empty text" }], isError: true } });
+          return;
+        }
+        const goal = a.goal ? ` Preserve: ${a.goal}` : "";
+        psPayload = {
+          systemPrompt: "Compress the input into a dense, factual bullet summary under 200 tokens. Keep file paths, symbols, errors, and decisions; drop filler.",
+          prompt: `Compact this context.${goal}\n\n${rawText}`,
+        };
+      } else {
+        send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Unknown tool: ${name}` } });
+        return;
+      }
+
+      const { isError, text } = await runPsJson(psPayload);
+      send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError } });
+    } catch (err) {
+      send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: err?.message || "internal error" }], isError: true } });
+    }
+    return;
+  }
+
+  send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } });
+});

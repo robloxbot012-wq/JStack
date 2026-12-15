@@ -1,0 +1,18 @@
+<Window x:Class="LocalAideMonitor.MiniBarWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Local-Aide Mini"
+        Width="370" Height="42"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        Topmost="True" ShowInTaskbar="False" ResizeMode="NoResize"
+        MouseLeftButtonDown="Window_MouseLeftButtonDown"
+        MouseDoubleClick="Window_MouseDoubleClick">
+    <Border Background="#EB161B22" BorderBrush="#30363D" BorderThickness="1" CornerRadius="18" Padding="14,0">
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <Ellipse x:Name="MiniDot" Width="8" Height="8" Fill="#3FB950" Margin="0,0,8,0"/>
+            <TextBlock x:Name="MiniText" Text="0/3 slots • 0.0 t/s • 0 saved"
+                       FontFamily="Consolas" FontSize="12" Foreground="#F0F6FC" VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis"/>
+        </StackPanel>
+    </Border>
+</Window>

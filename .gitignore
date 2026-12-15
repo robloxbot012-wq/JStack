@@ -1,0 +1,10 @@
+config.json
+state/
+*.log
+monitor/bin/
+monitor/obj/
+monitor/dist/
+graphify-out/
+.vs/
+.vscode/
+.unlazy/

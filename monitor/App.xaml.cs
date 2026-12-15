@@ -1,0 +1,166 @@
+using System;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using LocalAideMonitor.Models;
+using LocalAideMonitor.Services;
+using Forms = System.Windows.Forms;
+
+namespace LocalAideMonitor;
+
+public partial class App : System.Windows.Application
+{
+    private Mutex? _mutex;
+    private Forms.NotifyIcon? _trayIcon;
+    private TelemetryStore? _store;
+    private StatsPoller? _poller;
+    private MainWindow? _mainWindow;
+    private MiniBarWindow? _miniBar;
+
+    protected override async void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+
+        if (e.Args.Any(a => a.Equals("--self-test", StringComparison.OrdinalIgnoreCase)))
+        {
+            await RunSelfTestAsync();
+            return;
+        }
+
+        _mutex = new Mutex(true, "LocalAideMonitorSingleton", out bool createdNew);
+        if (!createdNew)
+        {
+            Shutdown(0);
+            return;
+        }
+
+        var stateDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            "local-aide", "state");
+        _store = new TelemetryStore(stateDir);
+        _poller = new StatsPoller(_store);
+        _mainWindow = new MainWindow(_poller);
+        _miniBar = new MiniBarWindow(_poller, OpenDashboard);
+
+        SetupTrayIcon();
+        _poller.SnapshotUpdated += snap => Dispatcher.Invoke(() => UpdateTray(snap));
+        _poller.Start();
+
+        bool startMinimized = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
+        if (!startMinimized)
+        {
+            OpenDashboard();
+        }
+    }
+
+    private async Task RunSelfTestAsync()
+    {
+        try
+        {
+            var stateDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                "local-aide", "state");
+            var store = new TelemetryStore(stateDir);
+            using var srv = new LanStatsServer(store, 11439);
+            srv.Start();
+            await Task.Delay(250);
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+            var json = await http.GetStringAsync("http://127.0.0.1:11439/stats");
+            if (!json.Contains("\"maxSlots\":3"))
+            {
+                Environment.Exit(2);
+                return;
+            }
+            Environment.Exit(0);
+        }
+        catch
+        {
+            Environment.Exit(1);
+        }
+    }
+
+    private void SetupTrayIcon()
+    {
+        _trayIcon = new Forms.NotifyIcon
+        {
+            Icon = BuildStatusIcon(Color.FromArgb(63, 185, 80)),
+            Visible = true,
+            Text = "Local-Aide Monitor — Starting..."
+        };
+
+        var menu = new Forms.ContextMenuStrip();
+        menu.Items.Add("Open Dashboard", null, (_, _) => OpenDashboard());
+        menu.Items.Add("Toggle Compact Mini-Bar", null, (_, _) => ToggleMiniBar());
+        menu.Items.Add("Refresh Now", null, async (_, _) => { if (_poller != null) await _poller.PollOnceAsync(); });
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        menu.Items.Add("Exit", null, (_, _) => ExitApp());
+        _trayIcon.ContextMenuStrip = menu;
+        _trayIcon.MouseClick += (_, args) =>
+        {
+            if (args.Button == Forms.MouseButtons.Left) OpenDashboard();
+        };
+    }
+
+    private void UpdateTray(StatsSnapshot snap)
+    {
+        if (_trayIcon == null) return;
+        Color dot = snap.QuietHours
+            ? Color.FromArgb(210, 153, 34)
+            : (snap.ServerOnline ? Color.FromArgb(63, 185, 80) : Color.FromArgb(248, 81, 73));
+        var oldIcon = _trayIcon.Icon;
+        _trayIcon.Icon = BuildStatusIcon(dot);
+        oldIcon?.Dispose();
+
+        string state = snap.QuietHours ? "Quiet" : (snap.ServerOnline ? "Online" : "Offline");
+        string tip = $"Local-Aide ({state}) | {snap.ActiveSlots}/{snap.MaxSlots} slots | {snap.CurrentTps:0.0} t/s";
+        _trayIcon.Text = tip.Length > 63 ? tip[..63] : tip;
+    }
+
+    private static Icon BuildStatusIcon(Color accent)
+    {
+        using var bmp = new Bitmap(32, 32);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        g.Clear(Color.Transparent);
+        using var bg = new SolidBrush(Color.FromArgb(22, 27, 34));
+        g.FillEllipse(bg, 2, 2, 28, 28);
+        using var ring = new Pen(accent, 3f);
+        g.DrawEllipse(ring, 4, 4, 24, 24);
+        using var core = new SolidBrush(accent);
+        g.FillEllipse(core, 11, 11, 10, 10);
+        return Icon.FromHandle(bmp.GetHicon());
+    }
+
+    public void OpenDashboard()
+    {
+        if (_mainWindow == null) return;
+        _mainWindow.Show();
+        if (_mainWindow.WindowState == WindowState.Minimized)
+            _mainWindow.WindowState = WindowState.Normal;
+        _mainWindow.Activate();
+    }
+
+    public void ToggleMiniBar()
+    {
+        if (_miniBar == null) return;
+        if (_miniBar.IsVisible) _miniBar.Hide();
+        else _miniBar.Show();
+    }
+
+    private void ExitApp()
+    {
+        if (_trayIcon != null)
+        {
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+        }
+        _poller?.Dispose();
+        _mutex?.ReleaseMutex();
+        _mutex?.Dispose();
+        Shutdown(0);
+    }
+}
