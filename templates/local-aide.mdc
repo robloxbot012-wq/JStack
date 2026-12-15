@@ -1,15 +1,17 @@
 ---
-description: AUTOMATIC & MANDATORY token-saver across all Cursor modes via local-aide MCP tools and PreToolUse hooks. Invoke /local-aide only to opt out.
+description: AUTOMATIC & MANDATORY token-saver across all Cursor modes via local_aide MCP, PreToolUse hooks, and local_agent_start. Invoke /local-aide only to opt out.
 alwaysApply: true
 ---
 
 # Local-Aide — AUTOMATIC & MANDATORY
 
-Local-aide is **automatic by default** in all chats and modes—you do NOT need `/local-aide` to start it. **Exception**: If the user explicitly invokes `/local-aide`, that is the opt-out toggle to **disable** local-aide for that session.
+Local-aide is **automatic by default** in all chats and modes—the user does NOT need to invoke `/local-aide` to start it. **Exception**: If the user explicitly invokes `/local-aide`, that is the opt-out toggle to **disable** local-aide for that session.
 
-Maximize cloud token savings by routing capable chores and up to 3 parallel workers to your configured local Ollama model (`%USERPROFILE%\local-aide\config.json`).
+Maximize cloud token savings by routing all capable non-swarm chores and up to 3 parallel subagents to your configured local Ollama model. **No per-chat or overall cap.**
 
-## Mandatory Pre-Flight Gate
+## Mandatory Pre-Flight Gate (All Modes)
+
+A `preToolUse` hook automatically blocks full-file reads >150 lines. Before doing ANY of the following in the cloud model, call the local MCP tool **FIRST**:
 
 | Instead of (Cloud-Heavy) | Use (Zero-Cloud-Token Local) |
 |---|---|
@@ -20,7 +22,13 @@ Maximize cloud token savings by routing capable chores and up to 3 parallel work
 | `git diff` | `local_diff(repoDir, staged, prompt)` |
 | Long build/test terminal command | `local_run_triage(command, cwd, prompt)` |
 | Long context / subagent handoffs | `local_compact(text, goal)` |
-| Parallel subagents | `local_swarm(tasks=[...])` (up to 3 local workers first) |
-| Boilerplate, unit tests, docstrings, summaries, status text | `local_aide(prompt=...)` |
+| Boilerplate, unit tests, docstrings, diffs, summaries, status text | `local_aide(prompt=...)` |
 
-Keep on the cloud model **only**: final architectural decisions, multi-step tool orchestration, and surgical edits/verification. If Ollama is offline or a call fails, continue immediately on the cloud model.
+Keep on the cloud model **only**: final architectural decisions, multi-step tool orchestration, and surgical edits/verification.
+
+## Parallel Subagents (3 Real Local Agents First + Lower-Tier Cloud Workers — Enforced)
+
+When running parallel subagents:
+1. **Split the work and start up to 3 real local agents FIRST** via `local_agent_start(tasks=[{ name, prompt, owns, workspace }])`. Each local agent can read, search, edit its `owns[]` files, and run allow-listed build/test commands with **0 cloud tokens**. `preToolUse` (`Task`) and `subagentStart` hooks block cloud subagents until `local_agent_start` has run first.
+2. **Spawn cloud subagents for the remaining tasks**: Cloud subagents are tiered down below the orchestrator model per `config.json`. Tell them not to touch files owned by the local agents, and to use `local_aide` / `local_skeleton` / `local_repomap`.
+3. **Collect & verify**: Poll `local_agent_status` / `local_agent_wait` (max 50s per wait) and verify local edits alongside cloud edits.

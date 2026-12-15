@@ -41,7 +41,7 @@ public sealed class TelemetryStore
         ReloadFromDisk();
     }
 
-    public void RecordTick(string jobId, double liveTps)
+    public void RecordTick(string jobId, double liveTps, string? summary = null)
     {
         if (string.IsNullOrWhiteSpace(jobId)) return;
         lock (_lock)
@@ -49,6 +49,7 @@ public sealed class TelemetryStore
             if (_activeJobs.TryGetValue(jobId, out var job))
             {
                 job.LiveTps = Math.Max(0, Math.Round(liveTps, 1));
+                if (!string.IsNullOrWhiteSpace(summary)) job.Summary = summary;
             }
         }
     }

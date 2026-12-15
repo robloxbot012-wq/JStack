@@ -15,7 +15,7 @@ process.stdin.on("end", () => {
     const args = payload.toolCall?.args || payload.tool_input || payload.input || {};
     const cmdLine = String(args.CommandLine || args.command || "");
 
-    const isLocalMcp = /local_(aide|skeleton|repomap|search|diff|run_triage|compact|swarm)/i.test(toolName);
+    const isLocalMcp = /local_(aide|skeleton|repomap|search|diff|run_triage|compact|swarm|agent_start|agent_status|agent_wait)/i.test(toolName);
     const isLocalPs1 = /local-aide\.ps1/i.test(cmdLine);
     if (!isLocalMcp && !isLocalPs1) process.exit(0);
 
@@ -28,6 +28,9 @@ process.stdin.on("end", () => {
     writeFileSync(join(SESSIONS_DIR, `${convKey}.call`), now, "utf8");
     if (/local_swarm/i.test(toolName)) {
       writeFileSync(join(SESSIONS_DIR, `${convKey}.swarm`), now, "utf8");
+    }
+    if (/local_agent_start/i.test(toolName)) {
+      writeFileSync(join(SESSIONS_DIR, `${convKey}.agents`), now, "utf8");
     }
   } catch {}
   process.exit(0);

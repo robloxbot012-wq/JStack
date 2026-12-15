@@ -10,6 +10,9 @@ const SCRIPT_PATH = join(ROOT_DIR, "local-aide.ps1");
 const STATE_DIR = join(ROOT_DIR, "state");
 const LAST_CALL_FILE = join(STATE_DIR, "last-call.txt");
 const LAST_SWARM_FILE = join(STATE_DIR, "last-swarm.txt");
+const LAST_AGENTS_FILE = join(STATE_DIR, "last-agents.txt");
+const AGENTS_DIR = join(STATE_DIR, "agents");
+const RUNNER_SCRIPT = join(__dirname, "local-agent-runner.mjs");
 const USAGE_LOG_FILE = join(STATE_DIR, "usage.log");
 const TELEMETRY_FILE = join(STATE_DIR, "telemetry.jsonl");
 const MAX_SKELETON_BYTES = 2 * 1024 * 1024;
@@ -297,7 +300,7 @@ const TOOLS = [
   {
     name: "local_swarm",
     description:
-      "MANDATORY /swarm first step: Runs up to 3 parallel local Ollama workers with zero cloud worker tokens. Always call this BEFORE spawning any cloud swarm workers.",
+      "Quick one-shot parallel prompts: Runs up to 3 parallel local Ollama text prompts (no file/command tools). For real /swarm subagents that read/edit files and unlock cloud workers, use local_agent_start instead.",
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: "object",
@@ -318,6 +321,56 @@ const TOOLS = [
         systemPrompt: { type: "string", description: "Optional shared system prompt for all local workers." },
       },
       required: ["tasks"],
+    },
+  },
+  {
+    name: "local_agent_start",
+    description:
+      "MANDATORY /swarm first step: Spawns up to 3 real tool-calling local agents (local-1..3) that can list, read, search, edit owned files, and run allow-listed build/test commands with 0 cloud tokens. Returns job IDs immediately. Must be called BEFORE swarm{action:'add'} or Task subagents.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tasks: {
+          type: "array",
+          description: "Up to 3 local agent tasks to launch in parallel.",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string", description: "Short role name (e.g. 'parser-fix')." },
+              prompt: { type: "string", description: "Full task brief for this local agent." },
+              owns: { type: "array", items: { type: "string" }, description: "Workspace-relative file paths or globs this agent may write/edit." },
+              workspace: { type: "string", description: "Absolute path to the workspace root." },
+              maxSteps: { type: "number", description: "Optional step cap (default 30)." },
+            },
+            required: ["prompt"],
+          },
+        },
+      },
+      required: ["tasks"],
+    },
+  },
+  {
+    name: "local_agent_status",
+    description: "Check status, current step, last action, files changed, tok/s, and summary/error of local agents launched by local_agent_start.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        jobIds: { type: "array", items: { type: "string" }, description: "Job IDs returned by local_agent_start (omit to list recent agents)." },
+      },
+    },
+  },
+  {
+    name: "local_agent_wait",
+    description: "Wait up to 50 seconds for local agents to finish and return their summaries, files changed, and status.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        jobIds: { type: "array", items: { type: "string" }, description: "Job IDs returned by local_agent_start." },
+        timeoutSec: { type: "number", description: "Max seconds to wait (capped at 50)." },
+      },
+      required: ["jobIds"],
     },
   },
 ];
@@ -342,7 +395,7 @@ rl.on("line", async (line) => {
       result: {
         protocolVersion: "2024-11-05",
         capabilities: { tools: {} },
-        serverInfo: { name: "local-aide", version: "3.1.0" },
+        serverInfo: { name: "local-aide", version: "3.2.0" },
       },
     });
     return;
@@ -377,6 +430,101 @@ rl.on("line", async (line) => {
         const text = buildRepoMap(dir, Number(a.maxFiles || 80));
         recordLocalTool("repomap", Buffer.byteLength(dir, "utf8"), Buffer.byteLength(text, "utf8"));
         send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError: false } });
+        return;
+      }
+
+      if (name === "local_agent_start") {
+        const tasks = Array.isArray(a.tasks) ? a.tasks.slice(0, 3) : [];
+        if (tasks.length === 0) {
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "local_agent_start: empty tasks array" }], isError: true } });
+          return;
+        }
+        mkdirSync(AGENTS_DIR, { recursive: true });
+        const launched = [];
+        for (let i = 0; i < tasks.length; i++) {
+          const t = tasks[i] || {};
+          const jobId = `la-${Date.now().toString(36)}-${i + 1}-${Math.random().toString(16).slice(2, 6)}`;
+          const label = `local-${i + 1}`;
+          const ws = String(t.workspace || defaultWorkspace());
+          const owns = Array.isArray(t.owns) ? t.owns.map(String).filter(Boolean) : [];
+          const initState = {
+            jobId, label, name: String(t.name || label), prompt: String(t.prompt || ""),
+            owns, workspace: ws, maxSteps: t.maxSteps ? Number(t.maxSteps) : undefined,
+            status: "queued", step: 0, lastAction: "queued", filesChanged: [],
+            summary: "", error: "", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+          };
+          const jobFile = join(AGENTS_DIR, `${jobId}.json`);
+          writeFileSync(jobFile, JSON.stringify(initState, null, 2), "utf8");
+          const child = spawn(process.execPath, [RUNNER_SCRIPT, "--job-file", jobFile], { detached: true, stdio: "ignore", windowsHide: true });
+          child.unref();
+          launched.push({ jobId, label, name: initState.name, owns, workspace: ws });
+        }
+        try {
+          const now = new Date().toISOString();
+          writeFileSync(LAST_AGENTS_FILE, now, "utf8");
+          writeFileSync(LAST_CALL_FILE, now, "utf8");
+        } catch {}
+        send({
+          jsonrpc: "2.0",
+          id,
+          result: { content: [{ type: "text", text: JSON.stringify({ jobIds: launched.map((x) => x.jobId), agents: launched }, null, 2) }], isError: false },
+        });
+        return;
+      }
+
+      if (name === "local_agent_status") {
+        mkdirSync(AGENTS_DIR, { recursive: true });
+        let ids = Array.isArray(a.jobIds) ? a.jobIds.map(String).filter(Boolean) : [];
+        if (ids.length === 0) {
+          ids = readdirSync(AGENTS_DIR)
+            .filter((f) => f.endsWith(".json"))
+            .map((f) => ({ f, m: statSync(join(AGENTS_DIR, f)).mtimeMs }))
+            .sort((x, y) => y.m - x.m)
+            .slice(0, 6)
+            .map((x) => x.f.replace(/\.json$/, ""));
+        }
+        const statuses = ids.map((jid) => {
+          const fp = join(AGENTS_DIR, `${jid}.json`);
+          if (!existsSync(fp)) return { jobId: jid, status: "not_found" };
+          try {
+            const st = JSON.parse(readFileSync(fp, "utf8"));
+            return {
+              jobId: st.jobId, label: st.label, name: st.name, status: st.status,
+              step: st.step, maxSteps: st.maxSteps, lastAction: st.lastAction,
+              filesChanged: st.filesChanged || [], tokensPerSec: st.tokensPerSec || 0,
+              summary: st.summary || "", error: st.error || "",
+            };
+          } catch (e) { return { jobId: jid, status: "read_error", error: e.message }; }
+        });
+        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(statuses, null, 2) }], isError: false } });
+        return;
+      }
+
+      if (name === "local_agent_wait") {
+        const ids = Array.isArray(a.jobIds) ? a.jobIds.map(String).filter(Boolean) : [];
+        if (ids.length === 0) {
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "local_agent_wait: empty jobIds" }], isError: true } });
+          return;
+        }
+        const timeoutSec = Math.min(50, Math.max(1, Number(a.timeoutSec || 45)));
+        const deadline = Date.now() + timeoutSec * 1000;
+        const readAll = () => ids.map((jid) => {
+          const fp = join(AGENTS_DIR, `${jid}.json`);
+          if (!existsSync(fp)) return { jobId: jid, status: "not_found" };
+          try { return JSON.parse(readFileSync(fp, "utf8")); } catch { return { jobId: jid, status: "running" }; }
+        });
+        let cur = readAll();
+        while (Date.now() < deadline && cur.some((s) => s.status === "queued" || s.status === "running")) {
+          await new Promise((r) => setTimeout(r, 400));
+          cur = readAll();
+        }
+        const out = cur.map((st) => ({
+          jobId: st.jobId, label: st.label, name: st.name, status: st.status,
+          step: st.step, maxSteps: st.maxSteps, lastAction: st.lastAction,
+          filesChanged: st.filesChanged || [], tokensPerSec: st.tokensPerSec || 0,
+          summary: st.summary || "", error: st.error || "",
+        }));
+        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(out, null, 2) }], isError: false } });
         return;
       }
 

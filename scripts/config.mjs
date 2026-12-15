@@ -14,6 +14,25 @@ const DEFAULTS = {
   readGuardMaxLines: 150,
   readGuardRangeMaxLines: 120,
   quietHours: { enabled: false, start: "00:30", end: "06:00", utcOffsetHours: 0 },
+  swarm: {
+    localAgentsFirst: 3,
+    tiersBelowOrchestrator: 1,
+    modelLadder: [
+      "Claude Opus 5.5 (High)",
+      "Gemini 4 Carbon (High)",
+      "Gemini 4 Carbon (Medium)",
+      "Gemini 4 Neon (High)",
+      "Gemini 4 Neon (Medium)",
+      "Gemini 4 Hydrogen (High)",
+      "Gemini 4 Hydrogen (Medium)",
+      "Gemini 4 Hydrogen (Low)",
+    ],
+    agent: {
+      maxSteps: 30,
+      maxMinutes: 20,
+      commandAllowList: ["dotnet build", "dotnet test", "npm test", "npm run", "node", "python -m pytest", "pytest", "git status", "git diff"],
+    },
+  },
 };
 
 export function loadConfig() {
@@ -26,6 +45,11 @@ export function loadConfig() {
       ...raw,
       ollamaHosts: Array.isArray(raw.ollamaHosts) && raw.ollamaHosts.length > 0 ? raw.ollamaHosts : DEFAULTS.ollamaHosts,
       quietHours: { ...DEFAULTS.quietHours, ...(raw.quietHours || {}) },
+      swarm: {
+        ...DEFAULTS.swarm,
+        ...(raw.swarm || {}),
+        agent: { ...DEFAULTS.swarm.agent, ...(raw.swarm?.agent || {}) },
+      },
     };
   } catch {
     return DEFAULTS;

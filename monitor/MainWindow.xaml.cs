@@ -333,11 +333,15 @@ public partial class MainWindow : Window
                 Margin = new Thickness(0, 0, 0, 5)
             };
             var top = new DockPanel();
+            bool isLocalAgent = string.Equals(j.Mode, "local-agent", StringComparison.OrdinalIgnoreCase);
+            string labelText = isLocalAgent
+                ? $"Slot {j.Slot} • LOCAL AGENT • {j.Summary}"
+                : $"Slot {j.Slot} • {j.Mode.ToUpperInvariant()} • {j.SourceHost}  —  {j.Summary}";
             top.Children.Add(new TextBlock
             {
-                Text = $"Slot {j.Slot} • {j.Mode.ToUpperInvariant()} • {j.SourceHost}  —  {j.Summary}",
+                Text = labelText,
                 FontSize = 12,
-                Foreground = (Brush)FindResource("TextPrimary"),
+                Foreground = isLocalAgent ? (Brush)FindResource("AccentGreen") : (Brush)FindResource("TextPrimary"),
                 TextTrimming = TextTrimming.CharacterEllipsis
             });
             var right = new TextBlock

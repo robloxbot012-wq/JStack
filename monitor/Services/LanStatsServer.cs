@@ -184,7 +184,7 @@ public sealed class LanStatsServer : IDisposable
                 else if (method == "POST" && path == "/ingest/tick")
                 {
                     var ev = JsonSerializer.Deserialize<TelemetryEvent>(bodyPart);
-                    if (ev != null) _store.RecordTick(ev.JobId, ev.TokensPerSec);
+                    if (ev != null) _store.RecordTick(ev.JobId, ev.TokensPerSec, ev.Summary);
                     await WriteResponseAsync(stream, "200 OK", "{\"ok\":true}");
                 }
                 else if (method == "POST" && path == "/ingest/finish")
