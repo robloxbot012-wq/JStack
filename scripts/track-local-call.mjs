@@ -25,7 +25,7 @@ process.stdin.on("end", () => {
 
     const isLocalMcp = /local_(aide|skeleton|repomap|search|diff|git|run_triage|compact|swarm|agent_start|agent_status|agent_wait)/i.test(hay);
     const isLocalLlm = /local_(aide|search|diff|git|run_triage|compact|swarm|agent_start)/i.test(hay);
-    const isLocalPs1 = /local-aide\.ps1/i.test(cmdLine);
+    const isLocalPs1 = /local-aide\.ps1|local-git\.mjs/i.test(cmdLine);
     if (!isLocalMcp && !isLocalPs1) process.exit(0);
 
     const convRaw = String(payload.conversationId || payload.conversation_id || payload.session_id || "");

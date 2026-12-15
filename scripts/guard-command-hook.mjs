@@ -121,7 +121,7 @@ process.stdin.on("end", async () => {
     }
 
     if (/^(run_command|Shell)$/i.test(toolName) && cmdLine) {
-      if (/local-aide\.ps1|local-aide-mcp\.mjs/i.test(cmdLine)) {
+      if (/local-aide\.ps1|local-aide-mcp\.mjs|local-git\.mjs/i.test(cmdLine)) {
         return emitAllow();
       }
 
@@ -142,7 +142,7 @@ process.stdin.on("end", async () => {
       if (/\bgit\s+(?:-C\s+(?:"[^"]+"|\S+)\s+)?(commit|push)\b/i.test(cmdLine)) {
         if (!(await isServerUp())) return emitAllow();
         return emitDeny(
-          "Blocked raw `git commit`/`git push` in shell: Always use local_git(repoDir, action=\"commit_and_push\"|\"commit\"|\"push\") so qwen4-35b-a3b:iq4xs drafts the commit message, commits, and pushes with zero cloud tokens."
+          "Blocked raw `git commit`/`git push` in shell: Use local_git(repoDir, action=\"commit_and_push\"|\"commit\"|\"push\") MCP tool—or if local_git is not loaded in this session yet, run: node C:\\Users\\Jaydon\\local-aide\\scripts\\local-git.mjs --repo \"<repoDir>\" --action commit_and_push (qwen4-35b-a3b:iq4xs drafts the commit message, commits, and pushes with zero cloud tokens)."
         );
       }
 
