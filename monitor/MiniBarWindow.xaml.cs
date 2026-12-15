@@ -17,7 +17,7 @@ public partial class MiniBarWindow : Window
         _openDashboard = openDashboard;
         Left = SystemParameters.WorkArea.Right - Width - 20;
         Top = SystemParameters.WorkArea.Bottom - Height - 20;
-        poller.SnapshotUpdated += snap => Dispatcher.Invoke(() => UpdateMini(snap));
+        poller.SnapshotUpdated += snap => Dispatcher.BeginInvoke(new Action(() => UpdateMini(snap)));
     }
 
     private void UpdateMini(StatsSnapshot s)

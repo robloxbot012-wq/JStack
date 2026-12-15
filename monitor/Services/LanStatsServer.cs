@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
@@ -584,6 +585,9 @@ public sealed class LanStatsServer : IDisposable
                 DownloadGb = current.DownloadGb,
                 DownloadTotalGb = current.DownloadTotalGb,
                 BaselineScore = current.BaselineScore,
+                BaseIntelligenceScore = current.BaseIntelligenceScore,
+                CurrentIntelligenceScore = current.CurrentIntelligenceScore,
+                IntelligenceBreakdown = current.IntelligenceBreakdown,
                 LogTail = current.LogTail ?? new List<string>(),
                 LastResult = "Stopped by user",
                 LastScore = current.LastScore,
@@ -639,12 +643,19 @@ public sealed class LanStatsServer : IDisposable
         catch { }
     }
 
+    private GpuInfo _lastValidGpu = new();
+    private int _gpuMissStreak = 0;
+
     private async Task HardwarePollLoopAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
-            await RefreshHardwareOnceAsync();
-            _store.SampleTick(_latestGpu);
+            try
+            {
+                await RefreshHardwareOnceAsync();
+                _store.SampleTick(_latestGpu);
+            }
+            catch { }
             try { await Task.Delay(1000, ct); } catch { break; }
         }
     }
@@ -662,7 +673,18 @@ public sealed class LanStatsServer : IDisposable
             _ollamaOnline = false;
             _latestModels = new();
         }
-        _latestGpu = QueryNvidiaSmi();
+        var queried = QueryNvidiaSmi();
+        if (queried.Available)
+        {
+            _lastValidGpu = queried;
+            _gpuMissStreak = 0;
+            _latestGpu = queried;
+        }
+        else
+        {
+            _gpuMissStreak++;
+            _latestGpu = (_lastValidGpu.Available && _gpuMissStreak <= 3) ? _lastValidGpu : queried;
+        }
     }
 
     public static List<OllamaModelInfo> ParseOllamaPs(string json)
@@ -701,8 +723,15 @@ public sealed class LanStatsServer : IDisposable
             };
             using var proc = Process.Start(psi);
             if (proc == null) return new GpuInfo();
-            var line = proc.StandardOutput.ReadLine();
-            proc.WaitForExit(1500);
+            var output = proc.StandardOutput.ReadToEnd();
+            if (!proc.WaitForExit(2500))
+            {
+                try { proc.Kill(); } catch { }
+                return new GpuInfo();
+            }
+            var line = output
+                .Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)
+                .FirstOrDefault()?.Trim();
             if (string.IsNullOrWhiteSpace(line)) return new GpuInfo();
             var parts = line.Split(',');
             if (parts.Length < 5) return new GpuInfo();

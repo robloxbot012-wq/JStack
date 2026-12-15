@@ -18,6 +18,9 @@ public partial class App : System.Windows.Application
     private EventWaitHandle? _showEvent;
     private RegisteredWaitHandle? _showWaitHandle;
     private Forms.NotifyIcon? _trayIcon;
+    private Icon? _iconGreen;
+    private Icon? _iconAmber;
+    private Icon? _iconRed;
     private TelemetryStore? _store;
     private StatsPoller? _poller;
     private MainWindow? _mainWindow;
@@ -65,7 +68,7 @@ public partial class App : System.Windows.Application
         _miniBar = new MiniBarWindow(_poller, OpenDashboard);
 
         SetupTrayIcon();
-        _poller.SnapshotUpdated += snap => Dispatcher.Invoke(() => UpdateTray(snap));
+        _poller.SnapshotUpdated += snap => Dispatcher.BeginInvoke(new Action(() => UpdateTray(snap)));
         _poller.Start();
 
         if (!startMinimized)
@@ -102,9 +105,12 @@ public partial class App : System.Windows.Application
 
     private void SetupTrayIcon()
     {
+        _iconGreen = BuildStatusIcon(Color.FromArgb(63, 185, 80));
+        _iconAmber = BuildStatusIcon(Color.FromArgb(210, 153, 34));
+        _iconRed = BuildStatusIcon(Color.FromArgb(248, 81, 73));
         _trayIcon = new Forms.NotifyIcon
         {
-            Icon = BuildStatusIcon(Color.FromArgb(63, 185, 80)),
+            Icon = _iconGreen,
             Visible = true,
             Text = "Local-Aide Monitor — Starting..."
         };
@@ -125,12 +131,11 @@ public partial class App : System.Windows.Application
     private void UpdateTray(StatsSnapshot snap)
     {
         if (_trayIcon == null) return;
-        Color dot = snap.QuietHours
-            ? Color.FromArgb(210, 153, 34)
-            : (snap.ServerOnline ? Color.FromArgb(63, 185, 80) : Color.FromArgb(248, 81, 73));
-        var oldIcon = _trayIcon.Icon;
-        _trayIcon.Icon = BuildStatusIcon(dot);
-        oldIcon?.Dispose();
+        Icon? targetIcon = snap.QuietHours
+            ? _iconAmber
+            : (snap.ServerOnline ? _iconGreen : _iconRed);
+        if (targetIcon != null && !ReferenceEquals(_trayIcon.Icon, targetIcon))
+            _trayIcon.Icon = targetIcon;
 
         string state = snap.QuietHours ? "Quiet" : (snap.ServerOnline ? "Online" : "Offline");
         string tip = $"Local-Aide ({state}) | {snap.ActiveSlots}/{snap.MaxSlots} slots | {snap.CurrentTps:0.0} t/s";
@@ -163,6 +168,8 @@ public partial class App : System.Windows.Application
         _mainWindow.Activate();
         _mainWindow.Topmost = false;
         _mainWindow.Focus();
+        if (_poller != null)
+            _ = _poller.PollOnceAsync();
     }
 
     public void ToggleMiniBar()
@@ -179,6 +186,9 @@ public partial class App : System.Windows.Application
             _trayIcon.Visible = false;
             _trayIcon.Dispose();
         }
+        _iconGreen?.Dispose();
+        _iconAmber?.Dispose();
+        _iconRed?.Dispose();
         _poller?.Dispose();
         _showWaitHandle?.Unregister(null);
         _showEvent?.Dispose();

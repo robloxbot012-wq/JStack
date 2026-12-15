@@ -100,7 +100,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         _poller = poller;
         ApplyViewMode();
-        _poller.SnapshotUpdated += snap => Dispatcher.Invoke(() => RenderSnapshot(snap));
+        _poller.SnapshotUpdated += snap => Dispatcher.BeginInvoke(new Action(() => RenderSnapshot(snap)));
     }
 
     protected override void OnClosing(CancelEventArgs e)
