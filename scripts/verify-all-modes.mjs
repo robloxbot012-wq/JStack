@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { httpRequestJson } from "./runtime-config.mjs";
 import { runLocalAide } from "./local-aide-client.mjs";
 
@@ -125,6 +125,8 @@ async function main() {
   const testConvId = "test-conv-6";
   const testSessionDir = join(__dirname, "..", "state", "sessions");
   const testLlmFile = join(testSessionDir, `${testConvId}.llm`);
+  const lastLlmFile = join(__dirname, "..", "state", "last-llm-call.txt");
+  const prevLastLlmStat = existsSync(lastLlmFile) ? statSync(lastLlmFile) : null;
   const testNonGuardFile = join(__dirname, "new-tool.mjs");
   const testGuardFile = join(__dirname, "guard-write-hook.mjs");
 
@@ -134,10 +136,13 @@ async function main() {
       mkdirSync(testSessionDir, { recursive: true });
     }
 
-    // Create a dummy .llm file with 3-minute-old mtime
+    // Create a dummy .llm file with 3-minute-old mtime and isolate last-llm-call.txt from PASS 1/2
     writeFileSync(testLlmFile, "test", "utf8");
     const threeMinutesAgo = new Date(Date.now() - 3 * 60 * 1000);
     utimesSync(testLlmFile, threeMinutesAgo, threeMinutesAgo);
+    if (prevLastLlmStat) {
+      utimesSync(lastLlmFile, threeMinutesAgo, threeMinutesAgo);
+    }
 
     // (a) Deny 80-line write_file when .llm is 3 minutes old
     const largeContent = Array(80).fill("line").join("\n");
@@ -181,10 +186,15 @@ async function main() {
 
     console.log("PASS 6: Guard-write-hook large-write and non-guard script checks verified");
   } finally {
-    // Clean up temporary test session files
+    // Clean up temporary test session files and restore last-llm-call.txt mtime
     try {
       rmSync(testLlmFile, { force: true });
     } catch {}
+    if (prevLastLlmStat) {
+      try {
+        utimesSync(lastLlmFile, prevLastLlmStat.atime, prevLastLlmStat.mtime);
+      } catch {}
+    }
   }
 
   console.log("ALL_MODES_VERIFIED_OK");

@@ -120,11 +120,10 @@ process.stdin.on("end", async () => {
     const convRaw = String(payload.conversationId || payload.conversation_id || payload.session_id || "");
     if (convRaw) {
       const convLlm = join(STATE_DIR, "sessions", convRaw.replace(/[^a-zA-Z0-9_-]/g, "_") + ".llm");
-      if (existsSync(convLlm) && Date.now() - statSync(convLlm).mtimeMs <= requiredAgeMs) {
-        return emitAllow();
-      }
-      // Fallback for same-session qwen4 calls if PostToolUse didn't stamp the per-conversation .llm file
-      if (existsSync(LAST_LLM_CALL_FILE) && Date.now() - statSync(LAST_LLM_CALL_FILE).mtimeMs <= LARGE_WRITE_MAX_AGE_MS) {
+      if (existsSync(convLlm)) {
+        if (Date.now() - statSync(convLlm).mtimeMs <= requiredAgeMs) return emitAllow();
+      } else if (existsSync(LAST_LLM_CALL_FILE) && Date.now() - statSync(LAST_LLM_CALL_FILE).mtimeMs <= LARGE_WRITE_MAX_AGE_MS) {
+        // Fallback for same-session qwen4 calls if PostToolUse didn't stamp the per-conversation .llm file
         return emitAllow();
       }
     } else if (existsSync(LAST_LLM_CALL_FILE)) {
