@@ -415,6 +415,7 @@ export async function runLocalAide(input = {}) {
 
   if (!prompt.trim()) return { isError: true, text: "local-aide: empty prompt" };
 
+  if (input.modeOverride) modeTag = String(input.modeOverride);
   const model = getModelName();
   const promptBytes = Buffer.byteLength(prompt, "utf8");
   const jobId = crypto.randomBytes(6).toString("hex");
@@ -554,7 +555,11 @@ export async function runLocalAide(input = {}) {
     tps = Math.round((cTok / (durationMs / 1000)) * 100) / 100;
   }
 
-  const plainSummary = await generatePlainSummary(endpoint, model, prompt, modeTag, taskSummary);
+  const plainSummary = input.summaryOverride
+    ? String(input.summaryOverride).replace(/\s+/g, " ").trim().slice(0, 90)
+    : (modeTag === "git"
+      ? `Git commit & push: ${res.content.split(/\r?\n/)[0].replace(/^["'`]+|["'`]+$/g, "").trim()}`.slice(0, 90)
+      : await generatePlainSummary(endpoint, model, prompt, modeTag, taskSummary));
   const replyBytes = Buffer.byteLength(res.content, "utf8");
 
   try {

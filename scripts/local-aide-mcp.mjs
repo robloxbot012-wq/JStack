@@ -725,6 +725,7 @@ rl.on("line", async (line) => {
             if (!commitMsg) {
               const draft = await runPsJson({
                 gitDiff: true,
+                modeOverride: "git",
                 repoDir,
                 staged: true,
                 prompt:

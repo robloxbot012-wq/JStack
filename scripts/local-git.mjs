@@ -35,6 +35,7 @@ function runGit(repoDir, args) {
 async function draftMessageWithQwen(repoDir) {
   const res = await runLocalAide({
     gitDiff: true,
+    modeOverride: "git",
     repoDir,
     staged: true,
     prompt:
