@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isOllamaReachable } from "./runtime-config.mjs";
 import { getLocalAiDisabledReason } from "./training-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -117,9 +118,9 @@ process.stdin.on("end", async () => {
       (startLine > 0 && endLine >= startLine && endLine - startLine + 1 <= MAX_RANGE_LINES) ||
       (limit > 0 && limit <= MAX_RANGE_LINES);
 
-    // Allow internal config/hook files unconditionally on narrow reads
+    // Allow internal config/hook files unconditionally on narrow reads (Windows + Linux/macOS)
     const normPath = filePath.replace(/\\/g, "/");
-    const isInternalFile = /^([a-z]:)?\/users\/[^/]+\/(local-aide|\.gemini|\.cursor)\//i.test(normPath);
+    const isInternalFile = /(^|\/)(users|home|root)\/[^/]+\/(\.?local-aide|\.gemini|\.cursor)\//i.test(normPath);
 
     if (isNarrowRange) {
       if (isInternalFile) return emitAllow();
@@ -129,6 +130,8 @@ process.stdin.on("end", async () => {
         (convKey && existsSync(join(SESSIONS_DIR, `${convKey}.llm`)) && Date.now() - statSync(join(SESSIONS_DIR, `${convKey}.llm`)).mtimeMs <= LAST_CALL_TTL_MS) ||
         (existsSync(LAST_LLM_CALL_FILE) && Date.now() - statSync(LAST_LLM_CALL_FILE).mtimeMs <= 20000);
       if (hasLlm || !convKey) return emitAllow();
+      // In offline Cloud Mode (no reachable Ollama), allow narrow reads freely
+      if (!(await isOllamaReachable())) return emitAllow();
 
       // Anti-chunked-read evasion: cap narrow reads before calling qwen4 (max 2 total, max 1 per >150-line file)
       let lineCount = 0;

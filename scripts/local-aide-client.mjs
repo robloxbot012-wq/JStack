@@ -1,0 +1,600 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import { join, resolve } from "node:path";
+import {
+  getMachineName,
+  getModelName,
+  httpRequestJson,
+  resolveOllamaEndpoint,
+  STATE_DIR,
+} from "./runtime-config.mjs";
+import { getLocalAiDisabledReason } from "./training-guard.mjs";
+
+const CACHE_DIR = join(STATE_DIR, "cache");
+const SLOTS_DIR = join(STATE_DIR, "slots");
+const USAGE_LOG = join(STATE_DIR, "usage.log");
+const TELEMETRY_LOG = join(STATE_DIR, "telemetry.jsonl");
+const LAST_CALL_FILE = join(STATE_DIR, "last-call.txt");
+const LAST_LLM_CALL_FILE = join(STATE_DIR, "last-llm-call.txt");
+const MAX_SLOTS = 3;
+const MAX_FILES_CHARS = 120000;
+const SKIP_DIRS = new Set([
+  "node_modules", ".git", "dist", "build", "out", ".next", ".venv", "venv",
+  "__pycache__", "target", "bin", "obj", ".idea", ".vscode", ".cursor", "coverage",
+]);
+
+function isPidAlive(pid) {
+  if (!pid || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function acquireSlot(timeoutMs = 120000) {
+  mkdirSync(SLOTS_DIR, { recursive: true });
+  const deadline = Date.now() + timeoutMs;
+  const host = getMachineName();
+  while (Date.now() < deadline) {
+    for (let i = 1; i <= MAX_SLOTS; i++) {
+      const slotPath = join(SLOTS_DIR, `slot-${i}.lock`);
+      if (existsSync(slotPath)) {
+        try {
+          const st = statSync(slotPath);
+          const ageMs = Date.now() - st.mtimeMs;
+          let stale = ageMs > 95 * 60 * 1000;
+          if (!stale) {
+            const owner = readFileSync(slotPath, "utf8").trim();
+            const m = owner.match(/^([^:]+):(\d+)/);
+            if (m && m[1] === host && !isPidAlive(Number(m[2]))) stale = true;
+          }
+          if (stale) unlinkSync(slotPath);
+        } catch {}
+      }
+      try {
+        const fd = openSync(slotPath, "wx");
+        writeSync(fd, `${host}:${process.pid}\n`);
+        closeSync(fd);
+        return { slotNum: i, slotPath };
+      } catch {}
+    }
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  return null;
+}
+
+function releaseSlot(slotPath) {
+  if (!slotPath) return;
+  try { unlinkSync(slotPath); } catch {}
+}
+
+function getPromptHash(model, sys, usr) {
+  const raw = `${model.length}:${model}|${sys.length}:${sys}|${usr.length}:${usr}`;
+  return crypto.createHash("sha256").update(raw, "utf8").digest("hex");
+}
+
+function getTaskSummary(rawPrompt, mode) {
+  const first = String(rawPrompt || "")
+    .split(/\r?\n/)
+    .find((l) => l.trim().length > 0) || `${mode} task`;
+  const clean = first.replace(/\s+/g, " ").trim();
+  return clean.length > 90 ? clean.slice(0, 87) + "..." : clean;
+}
+
+function redactTrainingText(text) {
+  if (!text) return "";
+  let s = String(text);
+  s = s.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]");
+  s = s.replace(/\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|mssql):\/\/[^\s"'<>]+/gi, "[REDACTED_DB_URI]");
+  s = s.replace(/\bsk-ant-[A-Za-z0-9_-]{20,}/g, "[REDACTED_ANTHROPIC_KEY]");
+  s = s.replace(/\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}/g, "[REDACTED_API_KEY]");
+  s = s.replace(/\bAIza[0-9A-Za-z_-]{30,}/g, "[REDACTED_GOOGLE_KEY]");
+  s = s.replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g, "[REDACTED_GH_TOKEN]");
+  s = s.replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "[REDACTED_AWS_KEY]");
+  s = s.replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[REDACTED_JWT]");
+  s = s.replace(/\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi, "Bearer [REDACTED_TOKEN]");
+  s = s.replace(/\b(password|passwd|secret|api_?key|access_?token|auth_?token)\s*([=:])\s*["']?[^\s"',;]{6,}["']?/gi, "$1$2[REDACTED]");
+  return s;
+}
+
+function sendTelemetry(endpoint, pathSuffix, obj) {
+  if (!endpoint?.monitorBaseUrl) return;
+  httpRequestJson(`${endpoint.monitorBaseUrl}${pathSuffix}`, {
+    method: "POST",
+    headers: endpoint.headers || {},
+    body: obj,
+    timeoutMs: 1500,
+  }).catch(() => {});
+}
+
+function writeLocalLogs(mode, targetHost, promptBytes, replyBytes, rec) {
+  try {
+    mkdirSync(STATE_DIR, { recursive: true });
+    const now = new Date().toISOString();
+    appendFileSync(USAGE_LOG, `${now}\t${getMachineName()}\t${targetHost}\t${mode}\t${promptBytes}\t${replyBytes}\n`, "utf8");
+    appendFileSync(TELEMETRY_LOG, JSON.stringify(rec) + "\n", "utf8");
+    if (process.env.LOCAL_AIDE_BACKGROUND !== "1") {
+      writeFileSync(LAST_CALL_FILE, now, "utf8");
+      writeFileSync(LAST_LLM_CALL_FILE, now, "utf8");
+    }
+  } catch {}
+}
+
+function searchDirectoryFallback(dir, pattern, maxMatches = 100) {
+  const matches = [];
+  let rx = null;
+  try { rx = new RegExp(pattern, "i"); } catch {}
+  const walk = (d, depth) => {
+    if (depth > 8 || matches.length >= maxMatches) return;
+    let entries = [];
+    try { entries = readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const ent of entries) {
+      if (matches.length >= maxMatches) break;
+      const full = join(d, ent.name);
+      if (ent.isDirectory()) {
+        if (!SKIP_DIRS.has(ent.name)) walk(full, depth + 1);
+      } else if (ent.isFile()) {
+        try {
+          if (statSync(full).size > 512 * 1024) continue;
+          const lines = readFileSync(full, "utf8").split(/\r?\n/);
+          for (let i = 0; i < lines.length && matches.length < maxMatches; i++) {
+            const hit = rx ? rx.test(lines[i]) : lines[i].toLowerCase().includes(pattern.toLowerCase());
+            if (hit) matches.push(`${full}:${i + 1}:${lines[i]}`);
+          }
+        } catch {}
+      }
+    }
+  };
+  walk(resolve(dir), 0);
+  return matches.join("\n");
+}
+
+function runLocalSearch(searchDir, pattern) {
+  try {
+    const rg = spawnSync("rg", ["-n", "--max-count", "50", "--no-heading", pattern, searchDir], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 20000,
+    });
+    if (!rg.error && (rg.status === 0 || rg.status === 1)) {
+      return (rg.stdout || "").trim();
+    }
+  } catch {}
+  return searchDirectoryFallback(searchDir, pattern, 100);
+}
+
+function runLocalGitDiff(repoDir, staged) {
+  const args = ["-C", repoDir, "diff"];
+  if (staged) args.push("--staged");
+  try {
+    return execFileSync("git", args, { encoding: "utf8", windowsHide: true, timeout: 20000 }).trim();
+  } catch (err) {
+    return String(err?.stdout || err?.stderr || err?.message || "").trim();
+  }
+}
+
+function runLocalCommand(command, cwd) {
+  const isWin = process.platform === "win32";
+  const shell = isWin ? "powershell.exe" : "/bin/sh";
+  const shellArgs = isWin ? ["-NoProfile", "-Command", command] : ["-c", command];
+  const res = spawnSync(shell, shellArgs, {
+    cwd: cwd || process.cwd(),
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 60000,
+  });
+  const out = `${res.stdout || ""}${res.stderr ? "\n" + res.stderr : ""}`.trim();
+  return { code: typeof res.status === "number" ? res.status : 1, out };
+}
+
+function streamOllamaChat(endpoint, payloadObj, { timeoutMs = 145000, onTick = null } = {}) {
+  return new Promise((resolvePromise) => {
+    const urlStr = `${endpoint.ollamaBaseUrl}/api/chat`;
+    let parsed;
+    try {
+      parsed = new URL(urlStr);
+    } catch {
+      return resolvePromise({ ok: false, status: 0, error: "invalid ollama url" });
+    }
+    const mod = parsed.protocol === "https:" ? https : http;
+    const bodyBuf = Buffer.from(JSON.stringify(payloadObj), "utf8");
+    const headers = {
+      ...(endpoint.headers || {}),
+      "Content-Type": "application/json; charset=utf-8",
+      Accept: "application/x-ndjson",
+      "Content-Length": bodyBuf.length,
+    };
+
+    let done = false;
+    const finish = (val) => {
+      if (!done) {
+        done = true;
+        clearTimeout(hardTimer);
+        resolvePromise(val);
+      }
+    };
+
+    const req = mod.request(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || (parsed.protocol === "https:" ? 443 : 80),
+        path: parsed.pathname + parsed.search,
+        method: "POST",
+        timeout: Math.min(timeoutMs, 60000),
+        headers,
+      },
+      (res) => {
+        res.setEncoding("utf8");
+        let rawErr = "";
+        let buf = "";
+        let content = "";
+        let promptTokens = 0;
+        let completionTokens = 0;
+        let evalDuration = 0;
+        let tokChunks = 0;
+        let firstTokMs = -1;
+        let lastTickMs = 0;
+        let prevTickChunks = 0;
+
+        const processLine = (line) => {
+          const trimmed = line.trim();
+          if (!trimmed) return;
+          let chunk;
+          try { chunk = JSON.parse(trimmed); } catch { return; }
+          const m = chunk?.message;
+          if (m) {
+            let hasTok = false;
+            if (typeof m.content === "string" && m.content.length > 0) {
+              content += m.content;
+              hasTok = true;
+            } else if (typeof m.thinking === "string" && m.thinking.length > 0) {
+              hasTok = true;
+            }
+            if (hasTok) {
+              const now = Date.now();
+              if (firstTokMs < 0) {
+                firstTokMs = now;
+                lastTickMs = now;
+              }
+              tokChunks++;
+            }
+          }
+          const now = Date.now();
+          if (onTick && firstTokMs >= 0 && now - lastTickMs >= 500 && tokChunks > prevTickChunks) {
+            const dtSec = (now - lastTickMs) / 1000;
+            const delta = tokChunks - prevTickChunks;
+            const liveTps =
+              delta >= 3 && dtSec >= 0.25
+                ? Math.round((delta / dtSec) * 10) / 10
+                : Math.round((tokChunks / Math.max(0.1, (now - firstTokMs) / 1000)) * 10) / 10;
+            lastTickMs = now;
+            prevTickChunks = tokChunks;
+            try { onTick(liveTps); } catch {}
+          }
+          if (chunk?.done === true) {
+            if (chunk.prompt_eval_count) promptTokens = Number(chunk.prompt_eval_count);
+            if (chunk.eval_count) completionTokens = Number(chunk.eval_count);
+            if (chunk.eval_duration) evalDuration = Number(chunk.eval_duration);
+          }
+        };
+
+        res.on("data", (chunk) => {
+          if ((res.statusCode || 0) < 200 || (res.statusCode || 0) >= 300) {
+            rawErr += chunk;
+            return;
+          }
+          buf += chunk;
+          let nl;
+          while ((nl = buf.indexOf("\n")) >= 0) {
+            processLine(buf.slice(0, nl));
+            buf = buf.slice(nl + 1);
+          }
+        });
+        res.on("end", () => {
+          if ((res.statusCode || 0) < 200 || (res.statusCode || 0) >= 300) {
+            return finish({ ok: false, status: res.statusCode || 0, error: rawErr.slice(0, 300) || `HTTP ${res.statusCode}` });
+          }
+          if (buf.trim()) processLine(buf);
+          finish({ ok: true, status: 200, content: content.trim(), promptTokens, completionTokens, evalDuration });
+        });
+      }
+    );
+
+    const hardTimer = setTimeout(() => {
+      req.destroy();
+      finish({ ok: false, status: 0, error: `timed out after ${Math.round(timeoutMs / 1000)}s` });
+    }, timeoutMs);
+
+    req.on("timeout", () => {
+      req.destroy();
+      finish({ ok: false, status: 0, error: "stream stalled (read timeout)" });
+    });
+    req.on("error", (err) => finish({ ok: false, status: 0, error: err?.message || "network error" }));
+    req.write(bodyBuf);
+    req.end();
+  });
+}
+
+async function generatePlainSummary(endpoint, model, rawPrompt, mode, fallback) {
+  try {
+    const snippet = rawPrompt.length > 450 ? rawPrompt.slice(0, 450) : rawPrompt;
+    const res = await httpRequestJson(`${endpoint.ollamaBaseUrl}/api/chat`, {
+      method: "POST",
+      headers: endpoint.headers || {},
+      timeoutMs: 3000,
+      body: {
+        model,
+        messages: [
+          {
+            role: "user",
+            content: `In 5-10 words of plain English (past tense, e.g. 'Summarized serial driver reliability fixes'), state what this task did. Output ONLY that one short phrase.\n\nMode: ${mode}\nPrompt: ${snippet}`,
+          },
+        ],
+        stream: false,
+        think: false,
+        options: { temperature: 0, num_predict: 28 },
+      },
+    });
+    const text = String(res?.json?.message?.content || "").replace(/\s+/g, " ").trim().replace(/^["']+|["']+$/g, "");
+    if (text) return text.length > 90 ? text.slice(0, 87) + "..." : text;
+  } catch {}
+  return fallback;
+}
+
+export async function runLocalAide(input = {}) {
+  const disabled = await getLocalAiDisabledReason();
+  if (disabled) {
+    return {
+      isError: true,
+      text: `Local AI disabled (${disabled}). Local models cannot be used and are not required right now—proceed directly on the cloud model.`,
+    };
+  }
+
+  let modeTag = "prompt";
+  let prompt = String(input.prompt || "");
+  const systemPrompt = String(input.systemPrompt || "");
+
+  if (input.searchDir && input.pattern) {
+    modeTag = "search";
+    let searchOut = runLocalSearch(String(input.searchDir), String(input.pattern));
+    if (!searchOut) searchOut = "(no matches)";
+    if (searchOut.length > 24000) searchOut = searchOut.slice(0, 24000) + "\n...(truncated)";
+    if (!prompt.trim()) prompt = `Summarize matches for pattern '${input.pattern}' concisely.`;
+    prompt = `${prompt}\n\n=== SEARCH MATCHES (${input.pattern} in ${input.searchDir}) ===\n${searchOut}`;
+  } else if (input.gitDiff) {
+    modeTag = "diff";
+    let diffOut = runLocalGitDiff(String(input.repoDir || "."), Boolean(input.staged));
+    if (!diffOut) diffOut = "(no diff)";
+    if (diffOut.length > 24000) diffOut = diffOut.slice(0, 24000) + "\n...(truncated)";
+    if (!prompt.trim()) prompt = "Summarize and review this git diff concisely.";
+    prompt = `${prompt}\n\n=== GIT DIFF ===\n${diffOut}`;
+  } else if (input.command) {
+    modeTag = "triage";
+    const { code, out } = runLocalCommand(String(input.command), String(input.cwd || "."));
+    let cmdOut = out;
+    if (cmdOut.length > 24000) cmdOut = cmdOut.slice(0, 24000) + "\n...(truncated)";
+    if (!prompt.trim()) prompt = `Triage this command output (exit code ${code}) concisely.`;
+    prompt = `${prompt}\n\n=== COMMAND (${input.command}, exit=${code}) ===\n${cmdOut}`;
+  }
+
+  if (Array.isArray(input.files) && input.files.length > 0) {
+    modeTag = "files";
+    const blocks = [];
+    for (const f of input.files) {
+      const p = String(f || "").trim();
+      if (!p) continue;
+      if (!existsSync(p)) return { isError: true, text: `local-aide: file not found: ${p}` };
+      blocks.push(`=== FILE: ${p} ===\n${readFileSync(p, "utf8")}`);
+    }
+    if (blocks.length > 0) {
+      let joined = blocks.join("\n\n");
+      if (joined.length > MAX_FILES_CHARS) {
+        joined = joined.slice(0, MAX_FILES_CHARS) + "\n...(truncated at 120KB to keep latency bounded)";
+      }
+      prompt = prompt.trim() ? `${prompt}\n\n${joined}` : joined;
+    }
+  }
+
+  if (!prompt.trim()) return { isError: true, text: "local-aide: empty prompt" };
+
+  const model = getModelName();
+  const promptBytes = Buffer.byteLength(prompt, "utf8");
+  const jobId = crypto.randomBytes(6).toString("hex");
+  const startedMs = Date.now();
+  const taskSummary = getTaskSummary(prompt, modeTag);
+
+  // Exact SHA256 cache check
+  const cacheHash = getPromptHash(model, systemPrompt, prompt);
+  const cacheFile = join(CACHE_DIR, `${cacheHash}.txt`);
+  const cacheMetaFile = join(CACHE_DIR, `${cacheHash}.meta.json`);
+  if (existsSync(cacheFile)) {
+    try {
+      const cached = readFileSync(cacheFile, "utf8").trimEnd();
+      if (cached) {
+        let pTok = 0;
+        let cTok = 0;
+        let summary = taskSummary;
+        if (existsSync(cacheMetaFile)) {
+          try {
+            const meta = JSON.parse(readFileSync(cacheMetaFile, "utf8"));
+            pTok = Number(meta?.promptTokens || 0);
+            cTok = Number(meta?.completionTokens || 0);
+            if (meta?.summary) summary = String(meta.summary);
+          } catch {}
+        }
+        const replyBytes = Buffer.byteLength(cached, "utf8");
+        const rec = {
+          ts: new Date().toISOString(),
+          jobId,
+          slot: 0,
+          sourceHost: getMachineName(),
+          targetHost: "cache",
+          model,
+          mode: modeTag,
+          summary,
+          promptTokens: pTok,
+          completionTokens: cTok,
+          tokensPerSec: 0,
+          durationMs: Math.max(1, Date.now() - startedMs),
+          cacheHit: true,
+          status: "done",
+        };
+        writeLocalLogs(`cache-hit:${modeTag}`, "cache", promptBytes, replyBytes, rec);
+        const ep = await resolveOllamaEndpoint();
+        if (ep) sendTelemetry(ep, "/ingest/finish", rec);
+        return { isError: false, text: cached };
+      }
+    } catch {}
+  }
+
+  const endpoint = await resolveOllamaEndpoint();
+  if (!endpoint) {
+    return {
+      isError: true,
+      text: "local-aide: ServerPC Ollama unreachable (checked localhost, LAN, and LOCAL_AIDE_URL). Proceed directly on the cloud model.",
+    };
+  }
+
+  const slot = await acquireSlot(120000);
+  if (!slot) {
+    return { isError: true, text: "local-aide: all 3 local-aide slots busy (timeout)" };
+  }
+
+  const messages = [];
+  if (systemPrompt.trim()) messages.push({ role: "system", content: systemPrompt });
+  messages.push({ role: "user", content: prompt });
+  const payload = {
+    model,
+    messages,
+    stream: true,
+    think: false,
+    options: { temperature: 0, num_predict: 4096 },
+  };
+
+  sendTelemetry(endpoint, "/ingest/start", {
+    ts: new Date().toISOString(),
+    jobId,
+    slot: slot.slotNum,
+    sourceHost: getMachineName(),
+    targetHost: endpoint.host,
+    model,
+    mode: modeTag,
+    summary: taskSummary,
+    status: "running",
+  });
+
+  const timeoutMs = Math.min(145000, Math.max(120000, Math.ceil(promptBytes / 1000) * 1000 + 90000));
+  const genStart = Date.now();
+  let res;
+  try {
+    res = await streamOllamaChat(endpoint, payload, {
+      timeoutMs,
+      onTick: (liveTps) => {
+        sendTelemetry(endpoint, "/ingest/tick", {
+          jobId,
+          slot: slot.slotNum,
+          sourceHost: getMachineName(),
+          mode: modeTag,
+          summary: taskSummary,
+          tokensPerSec: liveTps,
+        });
+      },
+    });
+  } finally {
+    releaseSlot(slot.slotPath);
+  }
+
+  const durationMs = Date.now() - genStart;
+  if (!res.ok || !res.content) {
+    const errRec = {
+      ts: new Date().toISOString(),
+      jobId,
+      slot: slot.slotNum,
+      sourceHost: getMachineName(),
+      targetHost: endpoint.host,
+      model,
+      mode: modeTag,
+      summary: taskSummary,
+      promptTokens: 0,
+      completionTokens: 0,
+      tokensPerSec: 0,
+      durationMs,
+      cacheHit: false,
+      status: "error",
+    };
+    writeLocalLogs(modeTag, endpoint.host, promptBytes, 0, errRec);
+    sendTelemetry(endpoint, "/ingest/finish", errRec);
+    return { isError: true, text: `local-aide: ${res.error || "empty completion"}` };
+  }
+
+  const pTok = res.promptTokens || 0;
+  const cTok = res.completionTokens || 0;
+  let tps = 0;
+  if (res.evalDuration > 0 && cTok > 0) {
+    tps = Math.round((cTok / (res.evalDuration / 1e9)) * 100) / 100;
+  } else if (durationMs > 50 && cTok > 0) {
+    tps = Math.round((cTok / (durationMs / 1000)) * 100) / 100;
+  }
+
+  const plainSummary = await generatePlainSummary(endpoint, model, prompt, modeTag, taskSummary);
+  const replyBytes = Buffer.byteLength(res.content, "utf8");
+
+  try {
+    mkdirSync(CACHE_DIR, { recursive: true });
+    writeFileSync(cacheFile, res.content, "utf8");
+    writeFileSync(cacheMetaFile, JSON.stringify({ promptTokens: pTok, completionTokens: cTok, summary: plainSummary }), "utf8");
+  } catch {}
+
+  const doneRec = {
+    ts: new Date().toISOString(),
+    jobId,
+    slot: slot.slotNum,
+    sourceHost: getMachineName(),
+    targetHost: endpoint.host,
+    model,
+    mode: modeTag,
+    summary: plainSummary,
+    promptTokens: pTok,
+    completionTokens: cTok,
+    tokensPerSec: tps,
+    durationMs,
+    cacheHit: false,
+    status: "done",
+  };
+  writeLocalLogs(modeTag, endpoint.host, promptBytes, replyBytes, doneRec);
+  sendTelemetry(endpoint, "/ingest/finish", doneRec);
+
+  // Forward redacted training sample
+  if (replyBytes >= 40 && promptBytes <= 48000) {
+    sendTelemetry(endpoint, "/ingest/sample", {
+      ts: new Date().toISOString(),
+      sourceHost: getMachineName(),
+      mode: modeTag,
+      model,
+      system: redactTrainingText(systemPrompt),
+      prompt: redactTrainingText(prompt),
+      response: redactTrainingText(res.content),
+      tps,
+    });
+  }
+
+  return { isError: false, text: res.content };
+}

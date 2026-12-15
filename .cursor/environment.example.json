@@ -1,0 +1,4 @@
+{
+  "install": "git clone --depth 1 https://github.com/robloxbot012-wq/local-aide.git ~/.local-aide-src && bash ~/.local-aide-src/install.sh",
+  "start": "echo 'local-aide ready (set LOCAL_AIDE_URL & LOCAL_AIDE_TOKEN in Cursor Cloud Secrets for remote qwen4, or run zero-LLM local_skeleton/local_repomap offline)'"
+}

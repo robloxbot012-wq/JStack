@@ -4,6 +4,8 @@ import http from "node:http";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { runLocalAide } from "./local-aide-client.mjs";
+import { getMachineName, httpRequestJson, resolveMonitorEndpoint } from "./runtime-config.mjs";
 import { getLocalAiDisabledReason } from "./training-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -78,7 +80,7 @@ function recordLocalTool(mode, savedTokens, durationMs, inBytes, outBytes, summa
     mkdirSync(STATE_DIR, { recursive: true });
     const now = new Date().toISOString();
     writeFileSync(LAST_CALL_FILE, now, "utf8");
-    const host = process.env.COMPUTERNAME || "local";
+    const host = getMachineName();
     const line = `${now}\t${host}\tin-process\t${mode}\t${inBytes}\t${outBytes}\n`;
     appendFileSync(USAGE_LOG_FILE, line, "utf8");
     const rec = {
@@ -99,7 +101,18 @@ function recordLocalTool(mode, savedTokens, durationMs, inBytes, outBytes, summa
     };
     const body = JSON.stringify(rec);
     appendFileSync(TELEMETRY_FILE, body + "\n", "utf8");
-    postTelemetryHost("127.0.0.1", body, () => postTelemetryHost("192.168.137.1", body));
+    resolveMonitorEndpoint()
+      .then((ep) => {
+        if (ep?.baseUrl) {
+          return httpRequestJson(`${ep.baseUrl}/ingest/finish`, {
+            method: "POST",
+            headers: ep.headers || {},
+            body: rec,
+            timeoutMs: 1000,
+          });
+        }
+      })
+      .catch(() => {});
   } catch {}
 }
 
@@ -182,54 +195,7 @@ function send(msg) {
 }
 
 function runPsJson(payloadObj) {
-  return new Promise((resolvePromise) => {
-    try {
-      const child = spawn(
-        "powershell.exe",
-        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", SCRIPT_PATH, "-StdinJson"],
-        { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }
-      );
-      let stdout = "";
-      let stderr = "";
-      let settled = false;
-      const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          try {
-            if (child.pid) {
-              spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
-            }
-          } catch {}
-          try { child.kill(); } catch {}
-          resolvePromise({ isError: true, text: "local-aide timed out after 150s (killed child to free ServerPC GPU slot)" });
-        }
-      }, 150000);
-
-      child.stdout.on("data", (d) => { stdout += d.toString("utf8"); });
-      child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
-      child.on("error", (err) => {
-        clearTimeout(timer);
-        if (!settled) {
-          settled = true;
-          resolvePromise({ isError: true, text: err.message || "spawn failed" });
-        }
-      });
-      child.on("close", (code) => {
-        clearTimeout(timer);
-        if (settled) return;
-        settled = true;
-        if (code !== 0) {
-          resolvePromise({ isError: true, text: (stderr || stdout || `exit ${code}`).trim() });
-        } else {
-          resolvePromise({ isError: false, text: stdout.trimEnd() });
-        }
-      });
-      child.stdin.write(JSON.stringify(payloadObj), "utf8");
-      child.stdin.end();
-    } catch (err) {
-      resolvePromise({ isError: true, text: err?.message || "local-aide spawn error" });
-    }
-  });
+  return runLocalAide(payloadObj);
 }
 
 const TOOLS = [

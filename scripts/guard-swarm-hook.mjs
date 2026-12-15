@@ -2,6 +2,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, sta
 import net from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isOllamaReachable } from "./runtime-config.mjs";
 import { getLocalAiDisabledReason } from "./training-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -199,11 +200,7 @@ process.stdin.on("end", async () => {
       }
 
       if (!hasLocalAgents) {
-        const up =
-          (await checkPort("127.0.0.1", 11434)) ||
-          (await checkPort("192.168.137.1", 11434)) ||
-          (await checkPort("192.168.1.29", 11434));
-        if (up) {
+        if (await isOllamaReachable()) {
           return deny(
             "Blocked cloud swarm worker: Call local_agent_start(tasks=[...]) FIRST to spawn up to 3 real tool-calling local qwen4 agents (local-1..3) with 0 cloud tokens before adding cloud workers. Assign each local agent an owns[] path list and workspace, then spawn cloud workers for the remaining tasks."
           );

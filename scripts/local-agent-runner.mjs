@@ -13,9 +13,11 @@ import {
   writeSync,
 } from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getMachineName, httpRequestJson, resolveOllamaEndpoint } from "./runtime-config.mjs";
 import { getLocalAiDisabledReason } from "./training-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -409,35 +411,17 @@ function checkPort(host, port, timeoutMs = 400) {
 }
 
 async function resolveOllamaHost() {
-  for (const h of ["127.0.0.1", "192.168.137.1", "192.168.1.29"]) {
-    if (await checkPort(h, OLLAMA_PORT, h === "127.0.0.1" ? 250 : 800)) return h;
-  }
-  return null;
+  return resolveOllamaEndpoint();
 }
 
-function postTelemetry(host, path, obj) {
-  if (!host) return;
-  try {
-    const body = JSON.stringify(obj);
-    const req = http.request(
-      {
-        hostname: host,
-        port: TELEMETRY_PORT,
-        path,
-        method: "POST",
-        timeout: 1500,
-        headers: {
-          "Content-Type": "application/json; charset=utf-8",
-          "Content-Length": Buffer.byteLength(body, "utf8"),
-        },
-      },
-      (res) => res.resume()
-    );
-    req.on("timeout", () => req.destroy());
-    req.on("error", () => {});
-    req.write(body, "utf8");
-    req.end();
-  } catch {}
+function postTelemetry(endpoint, path, obj) {
+  if (!endpoint?.monitorBaseUrl) return;
+  httpRequestJson(`${endpoint.monitorBaseUrl}${path}`, {
+    method: "POST",
+    headers: endpoint.headers || {},
+    body: obj,
+    timeoutMs: 1500,
+  }).catch(() => {});
 }
 
 function isPidAlive(pid) {
@@ -446,7 +430,7 @@ function isPidAlive(pid) {
 
 async function acquireSlot(deadlineMs) {
   mkdirSync(SLOTS_DIR, { recursive: true });
-  const host = process.env.COMPUTERNAME || "local";
+  const host = getMachineName();
   while (Date.now() < deadlineMs) {
     for (let idx = 1; idx <= MAX_SLOTS; idx++) {
       const slotPath = join(SLOTS_DIR, `slot-${idx}.lock`);
@@ -480,8 +464,10 @@ function releaseSlot(slotPath) {
   try { unlinkSync(slotPath); } catch {}
 }
 
-function callOllamaChat(host, messages, onTick) {
+function callOllamaChat(endpoint, messages, onTick) {
   return new Promise((resolvePromise, reject) => {
+    const parsed = new URL(`${endpoint.ollamaBaseUrl}/api/chat`);
+    const mod = parsed.protocol === "https:" ? https : http;
     const body = JSON.stringify({
       model: MODEL,
       messages,
@@ -490,14 +476,16 @@ function callOllamaChat(host, messages, onTick) {
       think: false,
       options: { temperature: 0 },
     });
-    const req = http.request(
+    const req = mod.request(
       {
-        hostname: host,
-        port: OLLAMA_PORT,
-        path: "/api/chat",
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || (parsed.protocol === "https:" ? 443 : 80),
+        path: parsed.pathname + parsed.search,
         method: "POST",
         timeout: 300000,
         headers: {
+          ...(endpoint.headers || {}),
           "Content-Type": "application/json; charset=utf-8",
           "Content-Length": Buffer.byteLength(body, "utf8"),
         },
@@ -605,15 +593,16 @@ function saveState(jobFile, state) {
   writeFileSync(jobFile, JSON.stringify(state, null, 2), "utf8");
 }
 
-function recordTelemetryFinish(host, state, totalPromptTok, totalCompTok, lastTps, durationMs) {
+function recordTelemetryFinish(endpoint, state, totalPromptTok, totalCompTok, lastTps, durationMs) {
   const now = new Date().toISOString();
-  const srcHost = process.env.COMPUTERNAME || "local";
+  const srcHost = getMachineName();
+  const targetHost = endpoint?.host || "offline";
   const rec = {
     ts: now,
     jobId: state.jobId,
     slot: state.slot || 0,
     sourceHost: srcHost,
-    targetHost: host || "offline",
+    targetHost,
     model: MODEL,
     mode: "local-agent",
     summary: `${state.label}: ${state.summary || state.error || state.lastAction || "finished"}`.slice(0, 90),
@@ -627,10 +616,11 @@ function recordTelemetryFinish(host, state, totalPromptTok, totalCompTok, lastTp
   try {
     mkdirSync(STATE_DIR, { recursive: true });
     appendFileSync(TELEMETRY_FILE, JSON.stringify(rec) + "\n", "utf8");
-    appendFileSync(USAGE_LOG_FILE, `${now}\t${srcHost}\t${host || "offline"}\tlocal-agent\t${totalPromptTok * 4}\t${totalCompTok * 4}\n`, "utf8");
+    appendFileSync(USAGE_LOG_FILE, `${now}\t${srcHost}\t${targetHost}\tlocal-agent\t${totalPromptTok * 4}\t${totalCompTok * 4}\n`, "utf8");
     writeFileSync(LAST_CALL_FILE, now, "utf8");
+    writeFileSync(join(STATE_DIR, "last-llm-call.txt"), now, "utf8");
   } catch {}
-  postTelemetry(host, "/ingest/finish", rec);
+  postTelemetry(endpoint, "/ingest/finish", rec);
 }
 
 export async function runAgentJob(jobFile) {
@@ -679,8 +669,8 @@ export async function runAgentJob(jobFile) {
     ts: new Date().toISOString(),
     jobId: state.jobId,
     slot: slot.slotNum,
-    sourceHost: process.env.COMPUTERNAME || "local",
-    targetHost: host,
+    sourceHost: getMachineName(),
+    targetHost: host.host,
     model: MODEL,
     mode: "local-agent",
     summary: `${state.label}: step 0/${maxSteps} — ${String(state.prompt || "").split(/\r?\n/)[0].slice(0, 60)}`,
@@ -723,7 +713,7 @@ export async function runAgentJob(jobFile) {
       state.step = step;
       state.lastAction = `step ${step}/${maxSteps}: generating`;
       saveState(jobFile, state);
-      const srcHost = process.env.COMPUTERNAME || "local";
+      const srcHost = getMachineName();
       postTelemetry(host, "/ingest/tick", {
         jobId: state.jobId,
         slot: slot.slotNum,

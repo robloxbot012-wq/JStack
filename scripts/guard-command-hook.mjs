@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isOllamaReachable } from "./runtime-config.mjs";
 import { getLocalAiDisabledReason } from "./training-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -86,11 +87,7 @@ function checkPort(host, port, timeoutMs = 250) {
 }
 
 async function isServerUp() {
-  return (
-    (await checkPort("127.0.0.1", 11434)) ||
-    (await checkPort("192.168.137.1", 11434)) ||
-    (await checkPort("192.168.1.29", 11434))
-  );
+  return isOllamaReachable();
 }
 
 let raw = "";
