@@ -1,0 +1,158 @@
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import net from "node:net";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { getLocalAiDisabledReason } from "./training-guard.mjs";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = resolve(__dirname, "..");
+const STATE_DIR = join(ROOT_DIR, "state");
+const OPTOUT_DIR = join(STATE_DIR, "optout");
+
+const OPTOUT_TTL_MS = 2 * 60 * 60 * 1000;
+
+const platformIdx = process.argv.indexOf("--platform");
+const platform = platformIdx >= 0 ? process.argv[platformIdx + 1] : "antigravity";
+
+function inQuietHours() {
+  const now = new Date();
+  const utc8 = new Date(now.getTime() + 8 * 3600 * 1000);
+  const hm = utc8.getUTCHours() * 100 + utc8.getUTCMinutes();
+  return hm >= 30 && hm < 600;
+}
+
+function isOptOutText(text) {
+  return /(^|\s)\/local-aide(\b|[\s,.;:!?]|$)/i.test(String(text || ""));
+}
+
+function getOptoutKey(payload) {
+  const raw = String(payload.conversationId || payload.conversation_id || payload.session_id || platform);
+  return raw.replace(/[^a-zA-Z0-9_-]/g, "_") + ".flag";
+}
+
+function checkAndRecordOptout(payload) {
+  const text = String(payload.lastUserInput || payload.prompt || "");
+  const flagPath = join(OPTOUT_DIR, getOptoutKey(payload));
+  if (isOptOutText(text)) {
+    try {
+      mkdirSync(OPTOUT_DIR, { recursive: true });
+      writeFileSync(flagPath, new Date().toISOString(), "utf8");
+    } catch {}
+    return true;
+  }
+  if (existsSync(flagPath)) {
+    try {
+      if (Date.now() - statSync(flagPath).mtimeMs <= OPTOUT_TTL_MS) return true;
+    } catch {}
+  }
+  return false;
+}
+
+function emitAllow() {
+  if (platform === "cursor") {
+    process.stdout.write(JSON.stringify({ permission: "allow" }) + "\n");
+  } else {
+    process.stdout.write(JSON.stringify({ decision: "allow" }) + "\n");
+  }
+  process.exit(0);
+}
+
+function emitDeny(reason) {
+  if (platform === "cursor") {
+    process.stdout.write(JSON.stringify({ permission: "deny", agent_message: reason, user_message: reason }) + "\n");
+  } else {
+    process.stdout.write(JSON.stringify({ decision: "deny", reason }) + "\n");
+  }
+  process.exit(0);
+}
+
+function checkPort(host, port, timeoutMs = 250) {
+  return new Promise((resolvePromise) => {
+    const sock = new net.Socket();
+    let done = false;
+    const finish = (ok) => {
+      if (!done) {
+        done = true;
+        sock.destroy();
+        resolvePromise(ok);
+      }
+    };
+    sock.setTimeout(timeoutMs);
+    sock.once("connect", () => finish(true));
+    sock.once("timeout", () => finish(false));
+    sock.once("error", () => finish(false));
+    sock.connect(port, host);
+  });
+}
+
+async function isServerUp() {
+  return (
+    (await checkPort("127.0.0.1", 11434)) ||
+    (await checkPort("192.168.137.1", 11434)) ||
+    (await checkPort("192.168.1.29", 11434))
+  );
+}
+
+let raw = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => (raw += chunk));
+process.stdin.on("end", async () => {
+  try {
+    const payload = JSON.parse(raw || "{}");
+    if (checkAndRecordOptout(payload)) return emitAllow();
+    if (await getLocalAiDisabledReason()) return emitAllow();
+
+    const toolName = String(payload.toolCall?.name || payload.tool_name || "");
+    const args = payload.toolCall?.args || payload.tool_input || payload.input || {};
+    const cmdLine = String(args.CommandLine || args.command || "").trim();
+
+    if (/^(grep_search|Grep)$/i.test(toolName)) {
+      if (!(await isServerUp())) return emitAllow();
+      return emitDeny(
+        "Blocked grep_search/Grep: Use local_search(searchDir, pattern, prompt) so qwen4-35b-a3b:iq4xs searches and summarizes matches with zero cloud tokens."
+      );
+    }
+
+    if (/^(find_by_name|Glob)$/i.test(toolName)) {
+      if (!(await isServerUp())) return emitAllow();
+      return emitDeny(
+        "Blocked find_by_name/Glob: Use local_repomap(dir) to map files and top-level symbols with zero cloud tokens."
+      );
+    }
+
+    if (/^(run_command|Shell)$/i.test(toolName) && cmdLine) {
+      if (/local-aide\.ps1|local-aide-mcp\.mjs/i.test(cmdLine)) {
+        return emitAllow();
+      }
+
+      if (/^\s*(rg|grep|findstr|Select-String)\b/i.test(cmdLine)) {
+        if (!(await isServerUp())) return emitAllow();
+        return emitDeny(
+          "Blocked shell search (rg/grep/findstr/Select-String): Use local_search(searchDir, pattern, prompt) to search locally and summarize with qwen4-35b-a3b:iq4xs."
+        );
+      }
+
+      if (/^\s*git\s+diff\b/i.test(cmdLine) && !/--(stat|name-only|name-status)\b/i.test(cmdLine)) {
+        if (!(await isServerUp())) return emitAllow();
+        return emitDeny(
+          "Blocked `git diff`: Use local_diff(repoDir, staged, prompt) to summarize/review the diff with qwen4-35b-a3b:iq4xs."
+        );
+      }
+
+      if (
+        /^\s*(dotnet\s+(build|test|publish)|npm\s+(test|run\s+(test|build|lint))|yarn\s+(test|build)|pnpm\s+(test|build)|pytest|python\s+-m\s+pytest|cargo\s+(test|build)|go\s+test)\b/i.test(
+          cmdLine
+        )
+      ) {
+        if (!(await isServerUp())) return emitAllow();
+        return emitDeny(
+          "Blocked build/test command in raw shell: Use local_run_triage(command, cwd, prompt) so qwen4-35b-a3b:iq4xs runs it and triages output with minimal cloud tokens."
+        );
+      }
+    }
+
+    return emitAllow();
+  } catch {
+    return emitAllow();
+  }
+});

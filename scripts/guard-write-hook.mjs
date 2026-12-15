@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getLocalAiDisabledReason } from "./training-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = resolve(__dirname, "..");
@@ -93,7 +94,7 @@ process.stdin.on("end", async () => {
   try {
     const payload = JSON.parse(raw || "{}");
     if (checkAndRecordOptout(payload)) return emitAllow();
-    if (inQuietHours()) return emitAllow();
+    if (await getLocalAiDisabledReason()) return emitAllow();
 
     const args = payload.toolCall?.args || payload.tool_input || payload.input || payload;
     const filePath = String(

@@ -16,6 +16,7 @@ import http from "node:http";
 import net from "node:net";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getLocalAiDisabledReason } from "./training-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = resolve(__dirname, "..");
@@ -648,9 +649,10 @@ export async function runAgentJob(jobFile) {
   state.lastAction = "starting";
   saveState(jobFile, state);
 
-  if (inQuietHours()) {
+  const disabledReason = await getLocalAiDisabledReason();
+  if (disabledReason) {
     state.status = "error";
-    state.error = "Quiet hours 00:30-06:00 Asia/Shanghai active";
+    state.error = `Local AI disabled (${disabledReason}) — cannot run during training or quiet hours`;
     saveState(jobFile, state);
     return state;
   }
@@ -707,6 +709,12 @@ export async function runAgentJob(jobFile) {
 
   try {
     for (let step = 1; step <= maxSteps; step++) {
+      const midDisabled = await getLocalAiDisabledReason();
+      if (midDisabled) {
+        state.status = "error";
+        state.error = `Yielded GPU: ${midDisabled}`;
+        break;
+      }
       if (Date.now() >= deadlineMs) {
         state.status = "error";
         state.error = `Exceeded ${maxMinutes}m time limit at step ${step - 1}`;

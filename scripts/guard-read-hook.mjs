@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getLocalAiDisabledReason } from "./training-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = resolve(__dirname, "..");
@@ -83,12 +84,12 @@ function emitDeny(reason) {
 let raw = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => (raw += chunk));
-process.stdin.on("end", () => {
+process.stdin.on("end", async () => {
   try {
     const payload = JSON.parse(raw || "{}");
     if (checkAndRecordOptout(payload)) return emitAllow();
     if (mode === "optout") return emitAllow();
-    if (inQuietHours()) return emitAllow();
+    if (await getLocalAiDisabledReason()) return emitAllow();
 
     const args = payload.toolCall?.args || payload.tool_input || payload.input || payload;
     let filePath = String(

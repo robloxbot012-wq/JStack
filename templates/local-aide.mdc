@@ -1,17 +1,17 @@
 ---
-description: AUTOMATIC & MANDATORY token-saver across all Cursor modes via local_aide MCP, PreToolUse hooks, and local_agent_start. Invoke /local-aide only to opt out.
+description: AUTOMATIC & MANDATORY token-saver across all Cursor modes (Agent, Plan, Ask, Debug, /orchestrate) via local_aide MCP, PreToolUse read-guard hook, and C:\Users\Jaydon\local-aide\local-aide.ps1. Invoke /local-aide only to opt out.
 alwaysApply: true
 ---
 
-# Local-Aide — AUTOMATIC & MANDATORY
+# Local aide (`qwen4-35b-a3b:iq4xs`) — AUTOMATIC & MANDATORY
 
 Local-aide is **automatic by default** in all chats and modes—the user does NOT need to invoke `/local-aide` to start it. **Exception**: If the user explicitly invokes `/local-aide`, that is the opt-out toggle to **disable** local-aide for that session.
 
-Maximize cloud token savings by routing all capable non-swarm chores and up to 3 parallel subagents to your configured local Ollama model. **No per-chat or overall cap.**
+Maximize cloud token savings by routing all capable non-swarm chores and up to 3 `/orchestrate` (Cursor) or `/swarm` (Antigravity) workers to `qwen4-35b-a3b:iq4xs`. **No per-chat or overall cap.** Runs from local disk (`C:\Users\Jaydon\local-aide\`) with zero NAS dependency.
 
-## Mandatory Pre-Flight Gate (All Modes)
+## Mandatory Pre-Flight Gate (All Modes: Agent, Plan, Ask, Debug, `/orchestrate`)
 
-A `preToolUse` hook automatically blocks full-file reads >150 lines. Before doing ANY of the following in the cloud model, call the local MCP tool **FIRST**:
+A `preToolUse` hook automatically blocks full-file reads >150 lines (narrow `<=120`-line surgical reads are allowed). Before doing ANY of the following in the cloud model, call the local MCP tool (preferred—works in all modes) or `C:\Users\Jaydon\local-aide\local-aide.ps1` **FIRST**:
 
 | Instead of (Cloud-Heavy) | Use (Zero-Cloud-Token Local) |
 |---|---|
@@ -21,14 +21,24 @@ A `preToolUse` hook automatically blocks full-file reads >150 lines. Before doin
 | `grep_search` / `rg` | `local_search(searchDir, pattern, prompt)` |
 | `git diff` | `local_diff(repoDir, staged, prompt)` |
 | Long build/test terminal command | `local_run_triage(command, cwd, prompt)` |
-| Long context / subagent handoffs | `local_compact(text, goal)` |
-| Boilerplate, unit tests, docstrings, diffs, summaries, status text | `local_aide(prompt=...)` |
+| Long context / `/orchestrate` handoffs | `local_compact(text, goal)` |
+| Boilerplate, unit tests, docstrings, diffs, summaries, status text, secrets | `local_aide(prompt=...)` |
 
 Keep on the cloud model **only**: final architectural decisions, multi-step tool orchestration, and surgical edits/verification.
 
-## Parallel Subagents (3 Real Local Agents First + Lower-Tier Cloud Workers — Enforced)
+## Pre-Response Self-Check
 
-When running parallel subagents:
-1. **Split the work and start up to 3 real local agents FIRST** via `local_agent_start(tasks=[{ name, prompt, owns, workspace }])`. Each local agent can read, search, edit its `owns[]` files, and run allow-listed build/test commands with **0 cloud tokens**. `preToolUse` (`Task`) and `subagentStart` hooks block cloud subagents until `local_agent_start` has run first.
-2. **Spawn cloud subagents for the remaining tasks**: Cloud subagents are tiered down below the orchestrator model per `config.json`. Tell them not to touch files owned by the local agents, and to use `local_aide` / `local_skeleton` / `local_repomap`.
+Before sending any final response, verify you did **not** self-answer a matching chore without calling the local-aide MCP tools (audited in `C:\Users\Jaydon\local-aide\state\usage.log`; view savings via `C:\Users\Jaydon\local-aide\stats.ps1`).
+
+## `/orchestrate` & `/swarm` (3 Real Local `qwen4` Agents First + Lower-Tier Cloud Workers — Enforced)
+
+When running parallel subagents (Cursor) or `/swarm` (Antigravity):
+1. **Split the work and start up to 3 real local `qwen4` agents FIRST** via `local_agent_start(tasks=[{ name, prompt, owns, workspace }])`. Each local agent can read, search, edit its `owns[]` files, and run allow-listed build/test commands with **0 cloud tokens**. `preToolUse` (`Task`) and `subagentStart` hooks block cloud subagents until `local_agent_start` has run first.
+2. **Spawn cloud subagents for the remaining tasks**: Cloud subagents are tiered down below the orchestrator model per `C:\Users\Jaydon\local-aide\swarm-config.json`. Tell them not to touch files owned by the local agents, and to use `local_aide` / `local_skeleton` / `local_repomap`.
 3. **Collect & verify**: Poll `local_agent_status` / `local_agent_wait` (max 50s per wait) and verify local edits alongside cloud edits.
+
+## Supported Environments (ServerPC, Non-ServerPC on LAN, Cloud-Off + LAN-On)
+
+- **ServerPC**: Auto-detects `127.0.0.1:11434` and runs `reuse.mjs` locally.
+- **Non-ServerPC on LAN & Cloud-Off + LAN-On**: Uses local SHA256 cache (`C:\Users\Jaydon\local-aide\state\cache\`) first, then `192.168.137.1:11434` over LAN with zero internet/NAS dependency.
+- **Fallback & Training/Off-Window Lockout**: Exit `0` is success. When **LoRA training is active (`running`/`evaluating`)** OR during the **off-window / quiet hours (`00:30-06:00 Asia/Shanghai`)**, local `qwen4` models **cannot be used** (MCP/PS1/local-agent calls refuse to touch Ollama) and **do not have to be used** (all `preToolUse` / `subagentStart` hooks automatically allow direct cloud execution). If ServerPC is off or a call fails, continue immediately on the cloud model. Do not start `busy-work.ps1` on non-ServerPCs.

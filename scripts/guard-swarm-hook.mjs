@@ -2,6 +2,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, sta
 import net from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getLocalAiDisabledReason } from "./training-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = resolve(__dirname, "..");
@@ -181,8 +182,8 @@ process.stdin.on("end", async () => {
     const cfg = loadConfig();
     const rewriteModel = resolveLowerModel(payload, String(args.model || "").trim(), cfg);
 
-    // Step 1: Local agents first (skipped on /local-aide opt-out, quiet hours, or ServerPC offline)
-    const skipLocalCheck = checkOptout(payload) || inQuietHours();
+    // Step 1: Local agents first (skipped on /local-aide opt-out, quiet hours, active training, or ServerPC offline)
+    const skipLocalCheck = checkOptout(payload) || Boolean(await getLocalAiDisabledReason());
     if (!skipLocalCheck) {
       let hasLocalAgents = false;
       const convRaw = String(payload.conversationId || payload.conversation_id || payload.session_id || "");

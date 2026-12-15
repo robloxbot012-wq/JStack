@@ -1,4 +1,4 @@
-# Call the ServerPC qwen4-35b-a3b:iq4xs model. This script does not start Ollama.
+﻿# Call the ServerPC qwen4-35b-a3b:iq4xs model. This script does not start Ollama.
 # A reuse exit 0 with stdout is the answer. A miss is recorded, then the script POSTs.
 # Supports host auto-detection (127.0.0.1 on ServerPC, 192.168.137.1 on LAN), -Files for zero-cloud-token local file reading, and up to 3 concurrent slots.
 param(
@@ -55,11 +55,56 @@ function Test-TcpPort([string]$TargetHost, [int]$TargetPort, [int]$TimeoutMs) {
 }
 
 function Test-QuietHours {
+    if ($env:LOCAL_AIDE_IGNORE_QUIET -eq '1') { return $false }
+    if ($env:LOCAL_AIDE_FORCE_QUIET -eq '1') { return $true }
     try {
         $now = [TimeZoneInfo]::ConvertTime([DateTimeOffset]::UtcNow, [TimeZoneInfo]::FindSystemTimeZoneById('China Standard Time'))
         $hm = $now.Hour * 100 + $now.Minute
         return ($hm -ge 30 -and $hm -lt 600)
     } catch { return $false }
+}
+
+function Get-TrainingActiveReason {
+    if ($env:LOCAL_AIDE_FORCE_TRAINING -eq '1') { return 'LoRA training is active (forced_test)' }
+    if ($env:LOCAL_AIDE_IGNORE_TRAINING -eq '1') { return $null }
+    try {
+        $localStatus = 'A:\qwen4-lora\state\training-status.json'
+        if (Test-Path -LiteralPath $localStatus) {
+            $ts = $serializer.DeserializeObject((Get-Content -LiteralPath $localStatus -Raw -Encoding UTF8))
+            if ($ts -and $ts.ContainsKey('state')) {
+                $st = ([string]$ts['state']).Trim().ToLowerInvariant()
+                $tpid = if ($ts.ContainsKey('pid') -and $ts['pid']) { [int]$ts['pid'] } else { 0 }
+                if (($st -eq 'running' -or $st -eq 'evaluating') -and $tpid -gt 0 -and (Get-Process -Id $tpid -ErrorAction SilentlyContinue)) {
+                    $stage = if ($ts.ContainsKey('stage') -and $ts['stage']) { ": $($ts['stage'])" } else { '' }
+                    return "LoRA training is currently active on ServerPC ($st$stage)"
+                }
+            }
+            return $null
+        }
+    } catch { }
+    if ($HostAddr -ne 'offline') {
+        try {
+            $req = [System.Net.HttpWebRequest]::Create("http://${HostAddr}:${TelemetryPort}/stats")
+            $req.Method = 'GET'
+            $req.Timeout = 400
+            $req.ReadWriteTimeout = 400
+            $req.Proxy = $null
+            $req.KeepAlive = $false
+            $resp = $req.GetResponse()
+            $sr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [Text.Encoding]::UTF8)
+            try { $body = $sr.ReadToEnd() } finally { $sr.Close(); $resp.Close() }
+            $snap = $serializer.DeserializeObject($body)
+            if ($snap -and $snap.ContainsKey('trainingStatus') -and $snap['trainingStatus']) {
+                $ts = $snap['trainingStatus']
+                $st = if ($ts.ContainsKey('state') -and $ts['state']) { ([string]$ts['state']).Trim().ToLowerInvariant() } else { 'idle' }
+                if ($st -eq 'running' -or $st -eq 'evaluating') {
+                    $stage = if ($ts.ContainsKey('stage') -and $ts['stage']) { ": $($ts['stage'])" } else { '' }
+                    return "LoRA training is currently active on ServerPC ($st$stage)"
+                }
+            }
+        } catch { }
+    }
+    return $null
 }
 
 $HostAddr = 'offline'
@@ -400,6 +445,14 @@ function Get-PromptHash([string]$Mdl, [string]$Sys, [string]$Usr) {
     }
 }
 
+if (Test-QuietHours) {
+    Fail 1 'disabled during quiet hours (00:30-06:00 Asia/Shanghai) — proceed directly on cloud model'
+}
+$trainReason = Get-TrainingActiveReason
+if ($trainReason) {
+    Fail 1 "disabled: $trainReason — proceed directly on cloud model"
+}
+
 $cacheDir = Join-Path (Join-Path $PSScriptRoot 'state') 'cache'
 $cacheHash = Get-PromptHash $Model $SystemPrompt $Prompt
 $cacheFile = Join-Path $cacheDir "$cacheHash.txt"
@@ -446,9 +499,6 @@ if (Test-Path -LiteralPath $cacheFile) {
     }
 }
 
-if (Test-QuietHours) {
-    Fail 1 'quiet hours 00:30-06:00 Asia/Shanghai active'
-}
 if ($HostAddr -eq 'offline') {
     Fail 1 "127.0.0.1:${Port}, 192.168.137.1:${Port}, and 192.168.1.29:${Port} closed or unreachable"
 }

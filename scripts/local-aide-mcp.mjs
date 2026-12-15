@@ -4,6 +4,7 @@ import http from "node:http";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { getLocalAiDisabledReason } from "./training-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = resolve(__dirname, "..");
@@ -502,6 +503,18 @@ rl.on("line", async (line) => {
       }
 
       if (name === "local_agent_start") {
+        const disabled = await getLocalAiDisabledReason();
+        if (disabled) {
+          send({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [{ type: "text", text: `Local AI disabled (${disabled}). Local models cannot be used and are not required right now—proceed directly on the cloud model.` }],
+              isError: true,
+            },
+          });
+          return;
+        }
         const tasks = Array.isArray(a.tasks) ? a.tasks.slice(0, 3) : [];
         if (tasks.length === 0) {
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "local_agent_start: empty tasks array" }], isError: true } });
@@ -632,6 +645,18 @@ rl.on("line", async (line) => {
       }
 
       if (name === "local_swarm") {
+        const disabled = await getLocalAiDisabledReason();
+        if (disabled) {
+          send({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [{ type: "text", text: `Local AI disabled (${disabled}). Local models cannot be used and are not required right now—proceed directly on the cloud model.` }],
+              isError: true,
+            },
+          });
+          return;
+        }
         const tasks = Array.isArray(a.tasks) ? a.tasks : [];
         if (tasks.length === 0) {
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "local_swarm: empty tasks array" }], isError: true } });
@@ -714,6 +739,19 @@ rl.on("line", async (line) => {
         };
       } else {
         send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Unknown tool: ${name}` } });
+        return;
+      }
+
+      const disabled = await getLocalAiDisabledReason();
+      if (disabled) {
+        send({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: [{ type: "text", text: `Local AI disabled (${disabled}). Local models cannot be used and are not required right now—proceed directly on the cloud model.` }],
+            isError: true,
+          },
+        });
         return;
       }
 
