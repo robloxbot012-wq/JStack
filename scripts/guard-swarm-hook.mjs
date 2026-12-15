@@ -1,17 +1,40 @@
-import { closeSync, existsSync, mkdirSync, openSync, readSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
-import { join } from "node:path";
-import { isQuietHours, loadConfig, ROOT_DIR } from "./config.mjs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = resolve(__dirname, "..");
 const STATE_DIR = join(ROOT_DIR, "state");
 const OPTOUT_DIR = join(STATE_DIR, "optout");
 const LAST_AGENTS_FILE = join(STATE_DIR, "last-agents.txt");
+const CONFIG_PATH = join(ROOT_DIR, "swarm-config.json");
 
 const MAX_AGE_MS = 30 * 60 * 1000;
 const OPTOUT_TTL_MS = 2 * 60 * 60 * 1000;
 
 const platformIdx = process.argv.indexOf("--platform");
 const platform = platformIdx >= 0 ? process.argv[platformIdx + 1] : "antigravity";
+
+function loadConfig() {
+  try {
+    if (existsSync(CONFIG_PATH)) return JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
+  } catch {}
+  return {
+    localAgentsFirst: 3,
+    modelLadder: [
+      "Claude Opus 5.5 (High)",
+      "Gemini 4 Carbon (High)",
+      "Gemini 4 Carbon (Medium)",
+      "Gemini 4 Neon (High)",
+      "Gemini 4 Neon (Medium)",
+      "Gemini 4 Hydrogen (High)",
+      "Gemini 4 Hydrogen (Medium)",
+      "Gemini 4 Hydrogen (Low)",
+    ],
+    tiersBelowOrchestrator: 1,
+  };
+}
 
 function normModel(s) {
   return String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -49,9 +72,9 @@ function readLastModelFromTranscript(transcriptPath) {
 }
 
 function resolveLowerModel(payload, requestedModel, cfg) {
-  const ladder = Array.isArray(cfg.swarm?.modelLadder) ? cfg.swarm.modelLadder : [];
+  const ladder = Array.isArray(cfg.modelLadder) ? cfg.modelLadder : [];
   if (ladder.length === 0) return null;
-  const tiers = Math.max(1, Number(cfg.swarm?.tiersBelowOrchestrator || 1));
+  const tiers = Math.max(1, Number(cfg.tiersBelowOrchestrator || 1));
 
   let orch = String(payload.modelName || payload.model || "").trim();
   if (!orch || orch.toLowerCase() === "auto") {
@@ -62,10 +85,19 @@ function resolveLowerModel(payload, requestedModel, cfg) {
 
   const targetIdx = Math.min(ladder.length - 1, orchIdx + tiers);
   const reqIdx = findLadderIndex(requestedModel, ladder);
+
+  // If no model given, unrecognized, or not at least `tiers` below orchestrator -> rewrite
   if (!requestedModel || reqIdx < 0 || reqIdx < targetIdx) {
     return ladder[targetIdx];
   }
   return null;
+}
+
+function inQuietHours() {
+  if (process.env.LOCAL_AIDE_IGNORE_QUIET === "1") return false;
+  const utc8 = new Date(Date.now() + 8 * 3600 * 1000);
+  const hm = utc8.getUTCHours() * 100 + utc8.getUTCMinutes();
+  return hm >= 30 && hm < 600;
 }
 
 function isOptOutText(text) {
@@ -149,7 +181,9 @@ process.stdin.on("end", async () => {
     const cfg = loadConfig();
     const rewriteModel = resolveLowerModel(payload, String(args.model || "").trim(), cfg);
 
-    if (!checkOptout(payload) && !isQuietHours(cfg)) {
+    // Step 1: Local agents first (skipped on /local-aide opt-out, quiet hours, or ServerPC offline)
+    const skipLocalCheck = checkOptout(payload) || inQuietHours();
+    if (!skipLocalCheck) {
       let hasLocalAgents = false;
       const convRaw = String(payload.conversationId || payload.conversation_id || payload.session_id || "");
       if (convRaw) {
@@ -164,19 +198,19 @@ process.stdin.on("end", async () => {
       }
 
       if (!hasLocalAgents) {
-        const port = Number(cfg.ollamaPort || 11434);
-        let up = false;
-        for (const h of cfg.ollamaHosts || ["127.0.0.1"]) {
-          if (await checkPort(h, port)) { up = true; break; }
-        }
+        const up =
+          (await checkPort("127.0.0.1", 11434)) ||
+          (await checkPort("192.168.137.1", 11434)) ||
+          (await checkPort("192.168.1.29", 11434));
         if (up) {
           return deny(
-            "Blocked cloud swarm worker: Call local_agent_start(tasks=[...]) FIRST to spawn up to 3 real tool-calling local agents (local-1..3) with 0 cloud tokens before adding cloud workers. Assign each local agent an owns[] path list and workspace, then spawn cloud workers for the remaining tasks."
+            "Blocked cloud swarm worker: Call local_agent_start(tasks=[...]) FIRST to spawn up to 3 real tool-calling local qwen4 agents (local-1..3) with 0 cloud tokens before adding cloud workers. Assign each local agent an owns[] path list and workspace, then spawn cloud workers for the remaining tasks."
           );
         }
       }
     }
 
+    // Step 2: Always enforce one-tier-lower cloud worker model
     return allow(rewriteModel, platform === "cursor" ? payload.tool_input : null);
   } catch {
     return allow();

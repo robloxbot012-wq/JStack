@@ -1,5 +1,6 @@
-# Call your configured local/LAN Ollama model. Reads config.json from $PSScriptRoot.
-# Supports multi-host auto-detection, -Files/-FilesJson, -SearchDir/-Pattern, -GitDiff, -Command, -StdinJson, SHA256 cache, streaming tok/s telemetry, and concurrency slots.
+# Call the ServerPC qwen4-35b-a3b:iq4xs model. This script does not start Ollama.
+# A reuse exit 0 with stdout is the answer. A miss is recorded, then the script POSTs.
+# Supports host auto-detection (127.0.0.1 on ServerPC, 192.168.137.1 on LAN), -Files for zero-cloud-token local file reading, and up to 3 concurrent slots.
 param(
     [string]$Prompt,
     [string]$SystemPrompt = '',
@@ -20,40 +21,10 @@ $ProgressPreference = 'SilentlyContinue'
 $utf8 = New-Object System.Text.UTF8Encoding $false
 [Console]::OutputEncoding = $utf8
 $OutputEncoding = $utf8
-
-Add-Type -AssemblyName System.Web.Extensions
-$serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
-$serializer.MaxJsonLength = [int]::MaxValue
-
-$cfg = @{
-    ollamaHosts   = @('127.0.0.1')
-    ollamaPort    = 11434
-    telemetryPort = 11435
-    model         = 'qwen2.5-coder:14b'
-    maxSlots      = 3
-    quietHours    = @{ enabled = $false; start = '00:30'; end = '06:00'; utcOffsetHours = 0 }
-}
-$cfgPath = Join-Path $PSScriptRoot 'config.json'
-if (Test-Path -LiteralPath $cfgPath) {
-    try {
-        $loaded = $serializer.DeserializeObject((Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8))
-        if ($loaded) {
-            if ($loaded.ContainsKey('ollamaHosts') -and $loaded['ollamaHosts']) { $cfg['ollamaHosts'] = @($loaded['ollamaHosts'] | ForEach-Object { [string]$_ }) }
-            if ($loaded.ContainsKey('ollamaPort') -and $loaded['ollamaPort']) { $cfg['ollamaPort'] = [int]$loaded['ollamaPort'] }
-            if ($loaded.ContainsKey('telemetryPort') -and $loaded['telemetryPort']) { $cfg['telemetryPort'] = [int]$loaded['telemetryPort'] }
-            if ($loaded.ContainsKey('model') -and -not [string]::IsNullOrWhiteSpace([string]$loaded['model'])) { $cfg['model'] = [string]$loaded['model'] }
-            if ($loaded.ContainsKey('maxSlots') -and $loaded['maxSlots']) { $cfg['maxSlots'] = [int]$loaded['maxSlots'] }
-            if ($loaded.ContainsKey('quietHours') -and $loaded['quietHours']) { $cfg['quietHours'] = $loaded['quietHours'] }
-        }
-    } catch { }
-}
-
-$OllamaHosts = @($cfg['ollamaHosts'])
-$Port = [int]$cfg['ollamaPort']
-$TelemetryPort = [int]$cfg['telemetryPort']
-$Model = [string]$cfg['model']
+$Port = 11434
+$Model = 'qwen4-35b-a3b:iq4xs'
 $ConnectMs = 1000
-$MaxSlots = [int]$cfg['maxSlots']
+$MaxSlots = 3
 
 function Fail([int]$Code, [string]$Message) {
     [Console]::Error.WriteLine("local-aide: $Message")
@@ -85,36 +56,30 @@ function Test-TcpPort([string]$TargetHost, [int]$TargetPort, [int]$TimeoutMs) {
 
 function Test-QuietHours {
     try {
-        $q = $cfg['quietHours']
-        if (-not $q -or -not $q['enabled']) { return $false }
-        $offset = if ($q.ContainsKey('utcOffsetHours')) { [double]$q['utcOffsetHours'] } else { 0.0 }
-        $local = [DateTimeOffset]::UtcNow.AddHours($offset)
-        $hm = $local.Hour * 100 + $local.Minute
-        $parseHm = {
-            param([string]$s, [int]$def)
-            if ($s -match '^(\d{1,2}):(\d{2})$') { return ([int]$Matches[1] * 100 + [int]$Matches[2]) }
-            return $def
-        }
-        $startHm = & $parseHm ([string]$q['start']) 30
-        $endHm = & $parseHm ([string]$q['end']) 600
-        if ($startHm -le $endHm) { return ($hm -ge $startHm -and $hm -lt $endHm) }
-        return ($hm -ge $startHm -or $hm -lt $endHm)
+        $now = [TimeZoneInfo]::ConvertTime([DateTimeOffset]::UtcNow, [TimeZoneInfo]::FindSystemTimeZoneById('China Standard Time'))
+        $hm = $now.Hour * 100 + $now.Minute
+        return ($hm -ge 30 -and $hm -lt 600)
     } catch { return $false }
 }
 
 $HostAddr = 'offline'
 $IsLocalHost = $false
-foreach ($h in $OllamaHosts) {
-    $t = if ($h -eq '127.0.0.1' -or $h -eq 'localhost') { 300 } else { $ConnectMs }
-    if (Test-TcpPort $h $Port $t) {
-        $HostAddr = $h
-        if ($h -eq '127.0.0.1' -or $h -eq 'localhost') { $IsLocalHost = $true }
-        break
-    }
+if (Test-TcpPort '127.0.0.1' $Port 300) {
+    $IsLocalHost = $true
+    $HostAddr = '127.0.0.1'
+} elseif (Test-TcpPort '192.168.137.1' $Port $ConnectMs) {
+    $HostAddr = '192.168.137.1'
+} elseif (Test-TcpPort '192.168.1.29' $Port $ConnectMs) {
+    $HostAddr = '192.168.1.29'
 }
 $Url = "http://${HostAddr}:${Port}/api/chat"
+$TelemetryPort = 11435
 $JobId = [Guid]::NewGuid().ToString('N').Substring(0, 12)
 $JobStartUtc = [DateTimeOffset]::UtcNow
+
+Add-Type -AssemblyName System.Web.Extensions
+$serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+$serializer.MaxJsonLength = [int]::MaxValue
 
 if ($StdinJson) {
     $rawStdin = [Console]::In.ReadToEnd()
@@ -218,6 +183,9 @@ if ($Files -and $Files.Count -gt 0) {
     }
     if ($fileBlocks.Count -gt 0) {
         $joinedFiles = ($fileBlocks -join "`n`n")
+        if ($joinedFiles.Length -gt 120000) {
+            $joinedFiles = $joinedFiles.Substring(0, 120000) + "`n...(truncated at 120KB to keep ServerPC latency bounded)"
+        }
         if ([string]::IsNullOrWhiteSpace($Prompt)) {
             $Prompt = $joinedFiles
         } else {
@@ -230,10 +198,10 @@ if ([string]::IsNullOrWhiteSpace($Prompt)) {
 }
 
 $bytes = [Text.Encoding]::UTF8.GetByteCount($Prompt)
-$httpSeconds = [int][Math]::Ceiling($bytes / 80.0) + 10
-# 10 minutes. A long generation must be allowed to finish. Timeout stays a failure.
-if ($httpSeconds -lt 600) { $httpSeconds = 600 }
-if ($httpSeconds -gt 1800) { $httpSeconds = 1800 }
+$httpSeconds = [int][Math]::Ceiling($bytes / 1000.0) + 90
+# Keep bounded below Antigravity's 180s MCP deadline so orphaned requests never clog Ollama GPU slots.
+if ($httpSeconds -lt 120) { $httpSeconds = 120 }
+if ($httpSeconds -gt 145) { $httpSeconds = 145 }
 
 function Write-ReuseMiss([string]$Reason) {
     try {
@@ -248,7 +216,49 @@ function Write-ReuseMiss([string]$Reason) {
 }
 
 function Get-ReuseResult([string]$Text) {
-    return $null
+    if (-not [string]::IsNullOrWhiteSpace($SystemPrompt)) { return $null }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    if ($IsLocalHost -and (Test-Path -LiteralPath 'C:\Users\Jaydon\ollama-pool\plugin\reuse.mjs')) {
+        $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+        $nodeExe = if ($nodeCmd) { $nodeCmd.Source } else { Join-Path $env:USERPROFILE '.grok\tools\node-v22.22.0-win-x64\node.exe' }
+        if (-not (Test-Path -LiteralPath $nodeExe)) { return $null }
+        $psi.FileName = $nodeExe
+        $psi.Arguments = 'C:\Users\Jaydon\ollama-pool\plugin\reuse.mjs'
+    } else {
+        return $null
+    }
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    try {
+        if (-not $proc.Start()) { Write-ReuseMiss 'ssh-start'; return $null }
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+        $proc.StandardInput.Write($Text)
+        $proc.StandardInput.Close()
+        if (-not $proc.WaitForExit(8000)) {
+            try { $proc.Kill() } catch { }
+            Write-ReuseMiss 'ssh-timeout'
+            return $null
+        }
+        $saved = ''
+        try { $saved = $stdoutTask.Result } catch { Write-ReuseMiss 'canceled-read'; return $null }
+        try { [void]$stderrTask.Result } catch { }
+        try { $proc.WaitForExit() } catch { Write-ReuseMiss 'ssh-exit'; return $null }
+        if ($proc.ExitCode -ne 0) { Write-ReuseMiss ('exit-' + $proc.ExitCode); return $null }
+        $saved = ([string]$saved).Trim()
+        if ([string]::IsNullOrWhiteSpace($saved)) { Write-ReuseMiss 'empty'; return $null }
+        if (Test-CanceledMessage $saved) { Write-ReuseMiss 'canceled-text'; return $null }
+        return $saved
+    } catch {
+        try { if (-not $proc.HasExited) { $proc.Kill() } } catch { }
+        Write-ReuseMiss 'ssh-error'
+        return $null
+    }
 }
 
 function Get-TaskSummary([string]$RawPrompt, [string]$Mode) {
@@ -294,10 +304,11 @@ function Send-TelemetryEvent([string]$PathSuffix, [hashtable]$Obj) {
         $req = [System.Net.HttpWebRequest]::Create($uri)
         $req.Method = 'POST'
         $req.ContentType = 'application/json; charset=utf-8'
-        $req.Timeout = 300
-        $req.ReadWriteTimeout = 300
+        $req.Timeout = 1500
+        $req.ReadWriteTimeout = 1500
         $req.Proxy = $null
         $req.KeepAlive = $false
+        $req.ServicePoint.Expect100Continue = $false
         $bodyBytes = [Text.Encoding]::UTF8.GetBytes($serializer.Serialize($Obj))
         $req.ContentLength = $bodyBytes.Length
         $s = $req.GetRequestStream()
@@ -330,6 +341,54 @@ function Write-UsageLog([string]$Mode, [int]$PromptBytes, [int]$ReplyBytes) {
     } catch { }
 }
 
+function Redact-TrainingText([string]$Text) {
+    if ([string]::IsNullOrEmpty($Text)) { return '' }
+    $s = $Text
+    # 1. PEM private keys (multiline)
+    $s = [regex]::Replace($s, '(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----', '[REDACTED_PRIVATE_KEY]')
+    # 2. DB connection strings with credentials
+    $s = [regex]::Replace($s, '(?i)\b(postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver)://[^\s"''<>]+:[^\s"''<>@]+@[^\s"''<>]+', '$1://[REDACTED_DB_URI]')
+    # 3. Anthropic sk-ant- keys
+    $s = [regex]::Replace($s, 'sk-ant-[A-Za-z0-9_-]{16,}', '[REDACTED_ANTHROPIC_KEY]')
+    # 4. OpenAI / generic sk- keys
+    $s = [regex]::Replace($s, 'sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}', '[REDACTED_API_KEY]')
+    # 5. Google AIza keys
+    $s = [regex]::Replace($s, 'AIza[0-9A-Za-z_-]{30,}', '[REDACTED_GOOGLE_KEY]')
+    # 6. GitHub PATs (ghp_, etc.)
+    $s = [regex]::Replace($s, '(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}', '[REDACTED_GITHUB_TOKEN]')
+    # 7. AWS Access Key IDs (AKIA/ASIA)
+    $s = [regex]::Replace($s, '\b(?:AKIA|ASIA)[0-9A-Z]{16}\b', '[REDACTED_AWS_KEY]')
+    # 8. JWTs
+    $s = [regex]::Replace($s, '\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b', '[REDACTED_JWT]')
+    # 9. Bearer tokens
+    $s = [regex]::Replace($s, '(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{12,}', 'Bearer [REDACTED_TOKEN]')
+    # 10. password= / secret= assignments
+    $s = [regex]::Replace($s, '(?i)\b(password|passwd|pwd|secret|api_key|apikey|access_token)\s*([:=])\s*("[^"\r\n]*"|''[^''\r\n]*''|[^\s,;&"''\r\n]+)', '$1$2[REDACTED_SECRET]')
+    return $s
+}
+
+function Write-TrainingSample([string]$Mode, [string]$SysPrompt, [string]$UsrPrompt, [string]$RespText, [double]$TpsVal) {
+    if ($env:LOCAL_AIDE_BACKGROUND -eq '1') { return }
+    try {
+        $dir = Join-Path $PSScriptRoot 'state'
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        $sample = @{
+            ts           = [DateTimeOffset]::UtcNow.ToString('o')
+            mode         = $Mode
+            systemPrompt = (Redact-TrainingText $SysPrompt)
+            prompt       = (Redact-TrainingText $UsrPrompt)
+            response     = (Redact-TrainingText $RespText)
+            tokensPerSec = $TpsVal
+        }
+        $line = $serializer.Serialize($sample)
+        $inboxPath = Join-Path $dir 'training-inbox.jsonl'
+        [System.IO.File]::AppendAllText($inboxPath, $line + "`n", $utf8)
+        if (-not $IsLocalHost) {
+            Send-TelemetryEvent '/ingest/sample' $sample
+        }
+    } catch { }
+}
+
 function Get-PromptHash([string]$Mdl, [string]$Sys, [string]$Usr) {
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try {
@@ -344,6 +403,7 @@ function Get-PromptHash([string]$Mdl, [string]$Sys, [string]$Usr) {
 $cacheDir = Join-Path (Join-Path $PSScriptRoot 'state') 'cache'
 $cacheHash = Get-PromptHash $Model $SystemPrompt $Prompt
 $cacheFile = Join-Path $cacheDir "$cacheHash.txt"
+$cacheMetaFile = Join-Path $cacheDir "$cacheHash.meta.json"
 if (Test-Path -LiteralPath $cacheFile) {
     $rawCache = Get-Content -LiteralPath $cacheFile -Raw -Encoding UTF8 -ErrorAction SilentlyContinue
     if ($null -ne $rawCache) {
@@ -351,8 +411,19 @@ if (Test-Path -LiteralPath $cacheFile) {
         if (-not [string]::IsNullOrWhiteSpace($cachedText)) {
             $replyBytes = [Text.Encoding]::UTF8.GetByteCount($cachedText)
             $durMs = [int][Math]::Max(1, ([DateTimeOffset]::UtcNow - $JobStartUtc).TotalMilliseconds)
-            $pTok = [int][Math]::Max(1, [Math]::Round($bytes / 4.0))
-            $cTok = [int][Math]::Max(1, [Math]::Round($replyBytes / 4.0))
+            $pTok = 0
+            $cTok = 0
+            $cachedSummary = Get-TaskSummary $Prompt $ModeTag
+            if (Test-Path -LiteralPath $cacheMetaFile) {
+                try {
+                    $meta = $serializer.DeserializeObject((Get-Content -LiteralPath $cacheMetaFile -Raw -Encoding UTF8))
+                    if ($meta) {
+                        if ($meta.ContainsKey('promptTokens')) { $pTok = [int]$meta['promptTokens'] }
+                        if ($meta.ContainsKey('completionTokens')) { $cTok = [int]$meta['completionTokens'] }
+                        if ($meta.ContainsKey('summary') -and -not [string]::IsNullOrWhiteSpace([string]$meta['summary'])) { $cachedSummary = [string]$meta['summary'] }
+                    }
+                } catch { }
+            }
             Write-UsageLog "cache-hit:$ModeTag" $bytes $replyBytes
             Write-TelemetryRecord @{
                 ts               = [DateTimeOffset]::UtcNow.ToString('o')
@@ -361,7 +432,7 @@ if (Test-Path -LiteralPath $cacheFile) {
                 targetHost       = $HostAddr
                 model            = $Model
                 mode             = $ModeTag
-                summary          = (Get-TaskSummary $Prompt $ModeTag)
+                summary          = $cachedSummary
                 promptTokens     = $pTok
                 completionTokens = $cTok
                 tokensPerSec     = 0.0
@@ -376,10 +447,10 @@ if (Test-Path -LiteralPath $cacheFile) {
 }
 
 if (Test-QuietHours) {
-    Fail 1 'quiet hours active'
+    Fail 1 'quiet hours 00:30-06:00 Asia/Shanghai active'
 }
 if ($HostAddr -eq 'offline') {
-    Fail 1 ("configured Ollama hosts unreachable on port ${Port}: " + ($OllamaHosts -join ', '))
+    Fail 1 "127.0.0.1:${Port}, 192.168.137.1:${Port}, and 192.168.1.29:${Port} closed or unreachable"
 }
 
 $reused = Get-ReuseResult $Prompt
@@ -400,7 +471,7 @@ $payload = @{
     messages = $messages
     stream   = $true
     think    = $false
-    options  = @{ temperature = 0 }
+    options  = @{ temperature = 0; num_predict = 4096 }
 }
 $json = $serializer.Serialize($payload)
 
@@ -455,7 +526,7 @@ function Invoke-Completion([string]$BodyJson, [int]$TimeoutMs) {
     $request.ContentType = 'application/json; charset=utf-8'
     $request.Accept = 'application/json'
     $request.Timeout = $TimeoutMs
-    $request.ReadWriteTimeout = $TimeoutMs
+    $request.ReadWriteTimeout = [Math]::Min($TimeoutMs, 60000)
     $request.Proxy = $null
     $request.KeepAlive = $false
     $request.ServicePoint.Expect100Continue = $false
@@ -503,7 +574,7 @@ function Invoke-StreamingCompletion([string]$BodyJson, [int]$TimeoutMs) {
     $request.ContentType = 'application/json; charset=utf-8'
     $request.Accept = 'application/x-ndjson'
     $request.Timeout = $TimeoutMs
-    $request.ReadWriteTimeout = $TimeoutMs
+    $request.ReadWriteTimeout = [Math]::Min($TimeoutMs, 60000)
     $request.Proxy = $null
     $request.KeepAlive = $false
     $request.ServicePoint.Expect100Continue = $false
@@ -536,7 +607,9 @@ function Invoke-StreamingCompletion([string]$BodyJson, [int]$TimeoutMs) {
     $promptEvalCount = 0
     $tokChunks = 0
     $streamSw = [Diagnostics.Stopwatch]::StartNew()
+    $firstTokMs = -1L
     $lastTickMs = 0L
+    $prevTickChunks = 0
     $reader = New-Object System.IO.StreamReader($response.GetResponseStream(), [Text.Encoding]::UTF8)
     try {
         while ($null -ne ($line = $reader.ReadLine())) {
@@ -544,14 +617,42 @@ function Invoke-StreamingCompletion([string]$BodyJson, [int]$TimeoutMs) {
             $chunk = $null
             try { $chunk = $serializer.DeserializeObject($line) } catch { continue }
             if (-not $chunk) { continue }
-            if ($chunk.ContainsKey('message') -and $chunk['message'] -and $chunk['message']['content']) {
-                [void]$sb.Append([string]$chunk['message']['content'])
-                $tokChunks++
+            if ($chunk.ContainsKey('message') -and $chunk['message']) {
+                $msgObj = $chunk['message']
+                $hasTok = $false
+                if ($msgObj.ContainsKey('content') -and $msgObj['content']) {
+                    [void]$sb.Append([string]$msgObj['content'])
+                    $hasTok = $true
+                } elseif ($msgObj.ContainsKey('thinking') -and $msgObj['thinking']) {
+                    $hasTok = $true
+                }
+                if ($hasTok) {
+                    if ($firstTokMs -lt 0) {
+                        $firstTokMs = $streamSw.ElapsedMilliseconds
+                        $lastTickMs = $firstTokMs
+                    }
+                    $tokChunks++
+                }
             }
-            if ($streamSw.ElapsedMilliseconds - $lastTickMs -ge 500 -and $tokChunks -gt 0) {
-                $lastTickMs = $streamSw.ElapsedMilliseconds
-                $liveTps = [Math]::Round($tokChunks / [Math]::Max(0.1, $streamSw.Elapsed.TotalSeconds), 1)
-                Send-TelemetryEvent '/ingest/tick' @{ jobId = $JobId; tokensPerSec = $liveTps }
+            $nowMs = $streamSw.ElapsedMilliseconds
+            if ($firstTokMs -ge 0 -and ($nowMs - $lastTickMs) -ge 500 -and $tokChunks -gt $prevTickChunks) {
+                $dtSec = ($nowMs - $lastTickMs) / 1000.0
+                $deltaChunks = $tokChunks - $prevTickChunks
+                $liveTps = if ($deltaChunks -ge 3 -and $dtSec -ge 0.25) {
+                    [Math]::Round($deltaChunks / $dtSec, 1)
+                } else {
+                    [Math]::Round($tokChunks / [Math]::Max(0.1, ($nowMs - $firstTokMs) / 1000.0), 1)
+                }
+                $lastTickMs = $nowMs
+                $prevTickChunks = $tokChunks
+                Send-TelemetryEvent '/ingest/tick' @{
+                    jobId        = $JobId
+                    slot         = $slotNum
+                    sourceHost   = $env:COMPUTERNAME
+                    mode         = $ModeTag
+                    summary      = $taskSummary
+                    tokensPerSec = $liveTps
+                }
             }
             if ($chunk.ContainsKey('done') -and $chunk['done'] -eq $true) {
                 if ($chunk.ContainsKey('eval_count') -and $chunk['eval_count']) { $evalCount = [int]$chunk['eval_count'] }
@@ -613,7 +714,7 @@ if (-not $result.Ok) {
         model            = $Model
         mode             = $ModeTag
         summary          = $taskSummary
-        promptTokens     = [int][Math]::Round($bytes / 4.0)
+        promptTokens     = 0
         completionTokens = 0
         tokensPerSec     = 0.0
         durationMs       = [int]$genSw.ElapsedMilliseconds
@@ -668,13 +769,9 @@ if ([string]::IsNullOrWhiteSpace($text)) {
 if (Test-CanceledMessage $text) {
     Fail 1 'model request did not finish'
 }
-try {
-    if (-not (Test-Path -LiteralPath $cacheDir)) { New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null }
-    Set-Content -LiteralPath $cacheFile -Value $text -Encoding UTF8 -NoNewline
-} catch { }
 $replyBytes = [Text.Encoding]::UTF8.GetByteCount($text)
-$pTok = if ($parsed.ContainsKey('prompt_eval_count') -and $parsed['prompt_eval_count']) { [int]$parsed['prompt_eval_count'] } else { [int][Math]::Max(1, [Math]::Round($bytes / 4.0)) }
-$cTok = if ($parsed.ContainsKey('eval_count') -and $parsed['eval_count']) { [int]$parsed['eval_count'] } else { [int][Math]::Max(1, [Math]::Round($replyBytes / 4.0)) }
+$pTok = if ($parsed.ContainsKey('prompt_eval_count') -and $parsed['prompt_eval_count']) { [int]$parsed['prompt_eval_count'] } else { 0 }
+$cTok = if ($parsed.ContainsKey('eval_count') -and $parsed['eval_count']) { [int]$parsed['eval_count'] } else { 0 }
 $tps = 0.0
 if ($parsed.ContainsKey('eval_duration') -and [double]$parsed['eval_duration'] -gt 0 -and $cTok -gt 0) {
     $tps = [Math]::Round($cTok / ([double]$parsed['eval_duration'] / 1000000000.0), 2)
@@ -682,6 +779,12 @@ if ($parsed.ContainsKey('eval_duration') -and [double]$parsed['eval_duration'] -
     $tps = [Math]::Round($cTok / $genSw.Elapsed.TotalSeconds, 2)
 }
 $plainSummary = Get-PlainEnglishSummary $Prompt $ModeTag $taskSummary
+try {
+    if (-not (Test-Path -LiteralPath $cacheDir)) { New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null }
+    Set-Content -LiteralPath $cacheFile -Value $text -Encoding UTF8 -NoNewline
+    $metaJson = $serializer.Serialize(@{ promptTokens = $pTok; completionTokens = $cTok; summary = $plainSummary })
+    Set-Content -LiteralPath $cacheMetaFile -Value $metaJson -Encoding UTF8 -NoNewline
+} catch { }
 Write-UsageLog $ModeTag $bytes $replyBytes
 Write-TelemetryRecord @{
     ts               = [DateTimeOffset]::UtcNow.ToString('o')
@@ -699,5 +802,6 @@ Write-TelemetryRecord @{
     cacheHit         = $false
     status           = 'done'
 }
+Write-TrainingSample $ModeTag $SystemPrompt $Prompt $text $tps
 [Console]::Out.WriteLine($text)
 exit 0

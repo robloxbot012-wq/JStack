@@ -15,6 +15,8 @@ namespace LocalAideMonitor;
 public partial class App : System.Windows.Application
 {
     private Mutex? _mutex;
+    private EventWaitHandle? _showEvent;
+    private RegisteredWaitHandle? _showWaitHandle;
     private Forms.NotifyIcon? _trayIcon;
     private TelemetryStore? _store;
     private StatsPoller? _poller;
@@ -31,12 +33,28 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        bool startMinimized = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
+
         _mutex = new Mutex(true, "LocalAideMonitorSingleton", out bool createdNew);
+        _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "LocalAideMonitorShowEvent");
         if (!createdNew)
         {
+            if (!startMinimized)
+            {
+                try { _showEvent.Set(); } catch { }
+            }
+            _showEvent.Dispose();
+            _mutex.Dispose();
             Shutdown(0);
             return;
         }
+
+        _showWaitHandle = ThreadPool.RegisterWaitForSingleObject(
+            _showEvent,
+            (_, _) => Dispatcher.BeginInvoke(new Action(OpenDashboard)),
+            null,
+            Timeout.Infinite,
+            false);
 
         var stateDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
@@ -50,7 +68,6 @@ public partial class App : System.Windows.Application
         _poller.SnapshotUpdated += snap => Dispatcher.Invoke(() => UpdateTray(snap));
         _poller.Start();
 
-        bool startMinimized = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
         if (!startMinimized)
         {
             OpenDashboard();
@@ -138,10 +155,14 @@ public partial class App : System.Windows.Application
     public void OpenDashboard()
     {
         if (_mainWindow == null) return;
-        _mainWindow.Show();
+        if (!_mainWindow.IsVisible)
+            _mainWindow.Show();
         if (_mainWindow.WindowState == WindowState.Minimized)
             _mainWindow.WindowState = WindowState.Normal;
+        _mainWindow.Topmost = true;
         _mainWindow.Activate();
+        _mainWindow.Topmost = false;
+        _mainWindow.Focus();
     }
 
     public void ToggleMiniBar()
@@ -159,7 +180,9 @@ public partial class App : System.Windows.Application
             _trayIcon.Dispose();
         }
         _poller?.Dispose();
-        _mutex?.ReleaseMutex();
+        _showWaitHandle?.Unregister(null);
+        _showEvent?.Dispose();
+        try { _mutex?.ReleaseMutex(); } catch { }
         _mutex?.Dispose();
         Shutdown(0);
     }

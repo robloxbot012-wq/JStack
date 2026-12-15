@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   appendFileSync,
   closeSync,
@@ -14,16 +14,55 @@ import {
 } from "node:fs";
 import http from "node:http";
 import net from "node:net";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isQuietHours, loadConfig, ROOT_DIR } from "./config.mjs";
 
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = resolve(__dirname, "..");
 const STATE_DIR = join(ROOT_DIR, "state");
 const SLOTS_DIR = join(STATE_DIR, "slots");
 const USAGE_LOG_FILE = join(STATE_DIR, "usage.log");
 const TELEMETRY_FILE = join(STATE_DIR, "telemetry.jsonl");
 const LAST_CALL_FILE = join(STATE_DIR, "last-call.txt");
+const CONFIG_PATH = join(ROOT_DIR, "swarm-config.json");
+
+const OLLAMA_PORT = 11434;
+const TELEMETRY_PORT = 11435;
+const MODEL = "qwen4-35b-a3b:iq4xs";
+const MAX_SLOTS = 3;
 const SKIP_DIRS = new Set(["node_modules", ".git", "bin", "obj", "dist", ".venv", "venv", "__pycache__"]);
+
+export function loadSwarmConfig() {
+  try {
+    if (existsSync(CONFIG_PATH)) return JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
+  } catch {}
+  return {
+    localAgentsFirst: 3,
+    modelLadder: [
+      "Claude Opus 5.5 (High)",
+      "Gemini 4 Carbon (High)",
+      "Gemini 4 Carbon (Medium)",
+      "Gemini 4 Neon (High)",
+      "Gemini 4 Neon (Medium)",
+      "Gemini 4 Hydrogen (High)",
+      "Gemini 4 Hydrogen (Medium)",
+      "Gemini 4 Hydrogen (Low)",
+    ],
+    tiersBelowOrchestrator: 1,
+    agent: {
+      maxSteps: 30,
+      maxMinutes: 20,
+      commandAllowList: ["dotnet build", "dotnet test", "npm test", "npm run", "node", "python -m pytest", "pytest", "git status", "git diff"],
+    },
+  };
+}
+
+export function inQuietHours() {
+  if (process.env.LOCAL_AIDE_IGNORE_QUIET === "1") return false;
+  const utc8 = new Date(Date.now() + 8 * 3600 * 1000);
+  const hm = utc8.getUTCHours() * 100 + utc8.getUTCMinutes();
+  return hm >= 30 && hm < 600;
+}
 
 function normSlash(p) {
   return String(p || "").replace(/\\/g, "/").replace(/\/+$/, "");
@@ -47,7 +86,13 @@ function globToRegex(glob) {
   for (let i = 0; i < g.length; i++) {
     const ch = g[i];
     if (ch === "*" && g[i + 1] === "*") {
-      if (g[i + 2] === "/") { re += "(?:.*/)?"; i += 2; } else { re += ".*"; i += 1; }
+      if (g[i + 2] === "/") {
+        re += "(?:.*/)?";
+        i += 2;
+      } else {
+        re += ".*";
+        i += 1;
+      }
     } else if (ch === "*") {
       re += "[^/]*";
     } else if (ch === "?") {
@@ -72,12 +117,16 @@ export function isPathOwned(workspace, absPath, owns) {
     if (!pat) continue;
     const patNorm = normSlash(pat);
     if (isAbsolute(pat)) {
-      if (absNorm.toLowerCase() === patNorm.toLowerCase() || absNorm.toLowerCase().startsWith(patNorm.toLowerCase() + "/")) return true;
+      if (absNorm.toLowerCase() === patNorm.toLowerCase() || absNorm.toLowerCase().startsWith(patNorm.toLowerCase() + "/")) {
+        return true;
+      }
       const patRel = normSlash(relative(wsAbs, resolve(pat)));
       if (!patRel.startsWith("..") && globToRegex(patRel).test(rel)) return true;
     } else {
       const clean = patNorm.replace(/^\.\//, "");
-      if (rel.toLowerCase() === clean.toLowerCase() || rel.toLowerCase().startsWith(clean.toLowerCase() + "/")) return true;
+      if (rel.toLowerCase() === clean.toLowerCase() || rel.toLowerCase().startsWith(clean.toLowerCase() + "/")) {
+        return true;
+      }
       if (globToRegex(clean).test(rel)) return true;
     }
   }
@@ -89,13 +138,17 @@ const FORBIDDEN_CMD_RE = /[;&|><`\r\n]|\$\(|(^|\s)(rm|del|erase|rmdir|rd|remove-
 export function validateCommand(command, allowList) {
   const cmd = String(command || "").trim();
   if (!cmd) return { ok: false, reason: "Empty command" };
-  if (FORBIDDEN_CMD_RE.test(cmd)) return { ok: false, reason: "Command contains forbidden operator or blocked executable" };
+  if (FORBIDDEN_CMD_RE.test(cmd)) {
+    return { ok: false, reason: "Command contains forbidden operator or blocked executable" };
+  }
   const lower = cmd.toLowerCase();
   const allowed = (allowList || []).some((prefix) => {
     const p = String(prefix || "").trim().toLowerCase();
     return p && (lower === p || lower.startsWith(p + " "));
   });
-  if (!allowed) return { ok: false, reason: `Command not in allow-list: [${(allowList || []).join(", ")}]` };
+  if (!allowed) {
+    return { ok: false, reason: `Command not in allow-list: [${(allowList || []).join(", ")}]` };
+  }
   return { ok: true };
 }
 
@@ -131,6 +184,7 @@ export function executeTool(toolName, args, ctx) {
       .map((e) => (e.isDirectory() ? `${e.name}/` : e.name));
     return entries.length ? entries.join("\n") : "(empty directory)";
   }
+
   if (toolName === "read_file") {
     const filePath = resolveInsideWorkspace(workspace, args?.path);
     if (!existsSync(filePath)) return `Error: file not found: ${args?.path}`;
@@ -142,18 +196,26 @@ export function executeTool(toolName, args, ctx) {
     const end = Math.min(allLines.length, Number(args?.endLine || Math.min(allLines.length, start + 299)));
     const cappedEnd = Math.min(end, start + 299);
     const out = [`File: ${relative(workspace, filePath)} (showing L${start}-L${cappedEnd} of ${allLines.length})`];
-    for (let i = start; i <= cappedEnd; i++) out.push(`L${i}: ${allLines[i - 1]}`);
+    for (let i = start; i <= cappedEnd; i++) {
+      out.push(`L${i}: ${allLines[i - 1]}`);
+    }
     return out.join("\n");
   }
+
   if (toolName === "search") {
     const dir = resolveInsideWorkspace(workspace, args?.dir || ".");
     const pattern = String(args?.pattern || "").trim();
     if (!pattern) return "Error: empty search pattern";
-    const rg = spawnSync("rg", ["-n", "--max-count", "100", "--no-heading", "--fixed-strings", pattern, dir], { encoding: "utf8", timeout: 15000, windowsHide: true });
+    const rg = spawnSync("rg", ["-n", "--max-count", "100", "--no-heading", "--fixed-strings", pattern, dir], {
+      encoding: "utf8",
+      timeout: 15000,
+      windowsHide: true,
+    });
     if (!rg.error) {
       const txt = (rg.stdout || "").trim();
       return txt ? txt.split(/\r?\n/).slice(0, 100).join("\n") : "(no matches)";
     }
+    // Pure JS fallback
     const hits = [];
     const queue = [dir];
     while (queue.length && hits.length < 100) {
@@ -162,8 +224,9 @@ export function executeTool(toolName, args, ctx) {
       try { ents = readdirSync(cur, { withFileTypes: true }); } catch { continue; }
       for (const e of ents) {
         if (hits.length >= 100) break;
-        if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name)) queue.push(join(cur, e.name)); }
-        else if (e.isFile()) {
+        if (e.isDirectory()) {
+          if (!SKIP_DIRS.has(e.name)) queue.push(join(cur, e.name));
+        } else if (e.isFile()) {
           const fp = join(cur, e.name);
           try {
             if (statSync(fp).size > 512 * 1024) continue;
@@ -177,51 +240,158 @@ export function executeTool(toolName, args, ctx) {
     }
     return hits.length ? hits.join("\n") : "(no matches)";
   }
+
   if (toolName === "write_file") {
     const filePath = resolveInsideWorkspace(workspace, args?.path);
-    if (!isPathOwned(workspace, filePath, owns)) return `Error: write refused — "${args?.path}" is outside owns [${owns.join(", ")}]`;
+    if (!isPathOwned(workspace, filePath, owns)) {
+      return `Error: write refused — "${args?.path}" is outside owns [${owns.join(", ")}]`;
+    }
     mkdirSync(dirname(filePath), { recursive: true });
     writeFileSync(filePath, String(args?.content ?? ""), "utf8");
     const rel = normSlash(relative(workspace, filePath));
     if (!filesChanged.includes(rel)) filesChanged.push(rel);
     return `Wrote ${rel} (${Buffer.byteLength(String(args?.content ?? ""), "utf8")} bytes)`;
   }
+
   if (toolName === "edit_file") {
     const filePath = resolveInsideWorkspace(workspace, args?.path);
-    if (!isPathOwned(workspace, filePath, owns)) return `Error: edit refused — "${args?.path}" is outside owns [${owns.join(", ")}]`;
+    if (!isPathOwned(workspace, filePath, owns)) {
+      return `Error: edit refused — "${args?.path}" is outside owns [${owns.join(", ")}]`;
+    }
     if (!existsSync(filePath)) return `Error: file not found: ${args?.path}`;
     const target = String(args?.target ?? "");
     const replacement = String(args?.replacement ?? "");
     if (!target) return "Error: empty target string";
     const cur = readFileSync(filePath, "utf8");
     if (!cur.includes(target)) return `Error: target text not found in ${args?.path}`;
-    writeFileSync(filePath, cur.split(target).join(replacement), "utf8");
+    const updated = cur.split(target).join(replacement);
+    writeFileSync(filePath, updated, "utf8");
     const rel = normSlash(relative(workspace, filePath));
     if (!filesChanged.includes(rel)) filesChanged.push(rel);
     return `Edited ${rel}`;
   }
+
   if (toolName === "run_command") {
     const check = validateCommand(args?.command, allowList);
     if (!check.ok) return `Error: command refused — ${check.reason}`;
     const parts = splitArgs(String(args.command));
-    const res = spawnSync(parts[0], parts.slice(1), { cwd: resolve(workspace), encoding: "utf8", timeout: 5 * 60 * 1000, windowsHide: true, shell: false });
-    if (res.error) return `Error running "${parts[0]}": ${res.error.message}`;
+    const exe = parts[0];
+    const cmdArgs = parts.slice(1);
+    const res = spawnSync(exe, cmdArgs, {
+      cwd: resolve(workspace),
+      encoding: "utf8",
+      timeout: 5 * 60 * 1000,
+      windowsHide: true,
+      shell: false,
+    });
+    if (res.error) return `Error running "${exe}": ${res.error.message}`;
     const combined = `${res.stdout || ""}${res.stderr ? "\n" + res.stderr : ""}`.trim();
     const trimmed = combined.length > 8000 ? combined.slice(0, 8000) + "\n...(truncated)" : combined;
     return `exit=${res.status ?? 0}\n${trimmed || "(no output)"}`;
   }
-  if (toolName === "finish") return `__FINISH__:${String(args?.summary || "Completed.")}`;
+
+  if (toolName === "finish") {
+    return `__FINISH__:${String(args?.summary || "Completed.")}`;
+  }
+
   return `Error: unknown tool "${toolName}"`;
 }
 
 const TOOL_DEFS = [
-  { type: "function", function: { name: "list_dir", description: "List files and subdirectories inside the workspace.", parameters: { type: "object", properties: { path: { type: "string" } } } } },
-  { type: "function", function: { name: "read_file", description: "Read up to 300 lines of a file inside the workspace.", parameters: { type: "object", properties: { path: { type: "string" }, startLine: { type: "integer" }, endLine: { type: "integer" } }, required: ["path"] } } },
-  { type: "function", function: { name: "search", description: "Search literal text inside the workspace (max 100 matches).", parameters: { type: "object", properties: { pattern: { type: "string" }, dir: { type: "string" } }, required: ["pattern"] } } },
-  { type: "function", function: { name: "write_file", description: "Create or overwrite a file inside your assigned owns paths.", parameters: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } }, required: ["path", "content"] } } },
-  { type: "function", function: { name: "edit_file", description: "Replace an exact target string inside a file within your assigned owns paths.", parameters: { type: "object", properties: { path: { type: "string" }, target: { type: "string" }, replacement: { type: "string" } }, required: ["path", "target", "replacement"] } } },
-  { type: "function", function: { name: "run_command", description: "Run an allow-listed build/test/inspect command inside the workspace.", parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } } },
-  { type: "function", function: { name: "finish", description: "Finish the task with a concise summary.", parameters: { type: "object", properties: { summary: { type: "string" } }, required: ["summary"] } } },
+  {
+    type: "function",
+    function: {
+      name: "list_dir",
+      description: "List files and subdirectories inside the workspace.",
+      parameters: { type: "object", properties: { path: { type: "string", description: "Relative path inside workspace (default '.')." } } },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "read_file",
+      description: "Read up to 300 lines of a file inside the workspace with line numbers.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          startLine: { type: "integer" },
+          endLine: { type: "integer" },
+        },
+        required: ["path"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "search",
+      description: "Search for literal text inside the workspace (max 100 matches).",
+      parameters: {
+        type: "object",
+        properties: {
+          pattern: { type: "string" },
+          dir: { type: "string" },
+        },
+        required: ["pattern"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "write_file",
+      description: "Create or overwrite a file inside your assigned owns paths.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          content: { type: "string" },
+        },
+        required: ["path", "content"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "edit_file",
+      description: "Replace an exact target string inside a file within your assigned owns paths.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          target: { type: "string" },
+          replacement: { type: "string" },
+        },
+        required: ["path", "target", "replacement"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "run_command",
+      description: "Run an allow-listed build/test/inspect command inside the workspace.",
+      parameters: {
+        type: "object",
+        properties: { command: { type: "string" } },
+        required: ["command"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "finish",
+      description: "Finish the task and report a concise summary of what you did and verified.",
+      parameters: {
+        type: "object",
+        properties: { summary: { type: "string" } },
+        required: ["summary"],
+      },
+    },
+  },
 ];
 
 function checkPort(host, port, timeoutMs = 400) {
@@ -237,20 +407,29 @@ function checkPort(host, port, timeoutMs = 400) {
   });
 }
 
-async function resolveOllamaHost(cfg) {
-  const port = Number(cfg.ollamaPort || 11434);
-  for (const h of cfg.ollamaHosts || ["127.0.0.1"]) {
-    if (await checkPort(h, port, h === "127.0.0.1" ? 250 : 800)) return h;
+async function resolveOllamaHost() {
+  for (const h of ["127.0.0.1", "192.168.137.1", "192.168.1.29"]) {
+    if (await checkPort(h, OLLAMA_PORT, h === "127.0.0.1" ? 250 : 800)) return h;
   }
   return null;
 }
 
-function postTelemetry(host, port, path, obj) {
+function postTelemetry(host, path, obj) {
   if (!host) return;
   try {
     const body = JSON.stringify(obj);
     const req = http.request(
-      { hostname: host, port, path, method: "POST", timeout: 300, headers: { "Content-Type": "application/json; charset=utf-8", "Content-Length": Buffer.byteLength(body, "utf8") } },
+      {
+        hostname: host,
+        port: TELEMETRY_PORT,
+        path,
+        method: "POST",
+        timeout: 1500,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Length": Buffer.byteLength(body, "utf8"),
+        },
+      },
       (res) => res.resume()
     );
     req.on("timeout", () => req.destroy());
@@ -264,18 +443,20 @@ function isPidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch { return false; }
 }
 
-async function acquireSlot(maxSlots, deadlineMs) {
+async function acquireSlot(deadlineMs) {
   mkdirSync(SLOTS_DIR, { recursive: true });
   const host = process.env.COMPUTERNAME || "local";
   while (Date.now() < deadlineMs) {
-    for (let idx = 1; idx <= maxSlots; idx++) {
+    for (let idx = 1; idx <= MAX_SLOTS; idx++) {
       const slotPath = join(SLOTS_DIR, `slot-${idx}.lock`);
       if (existsSync(slotPath)) {
         try {
           const st = statSync(slotPath);
-          let stale = (Date.now() - st.mtimeMs) / 60000 > 95;
+          const ageMin = (Date.now() - st.mtimeMs) / 60000;
+          let stale = ageMin > 95;
           if (!stale) {
-            const m = readFileSync(slotPath, "utf8").match(/^([^:]+):(\d+)/);
+            const txt = readFileSync(slotPath, "utf8");
+            const m = txt.match(/^([^:]+):(\d+)/);
             if (m && m[1].toLowerCase() === host.toLowerCase() && !isPidAlive(Number(m[2]))) stale = true;
           }
           if (stale) unlinkSync(slotPath);
@@ -298,18 +479,116 @@ function releaseSlot(slotPath) {
   try { unlinkSync(slotPath); } catch {}
 }
 
-function callOllamaChat(host, port, model, messages) {
+function callOllamaChat(host, messages, onTick) {
   return new Promise((resolvePromise, reject) => {
-    const body = JSON.stringify({ model, messages, tools: TOOL_DEFS, stream: false, think: false, options: { temperature: 0 } });
+    const body = JSON.stringify({
+      model: MODEL,
+      messages,
+      tools: TOOL_DEFS,
+      stream: true,
+      think: false,
+      options: { temperature: 0 },
+    });
     const req = http.request(
-      { hostname: host, port, path: "/api/chat", method: "POST", timeout: 300000, headers: { "Content-Type": "application/json; charset=utf-8", "Content-Length": Buffer.byteLength(body, "utf8") } },
+      {
+        hostname: host,
+        port: OLLAMA_PORT,
+        path: "/api/chat",
+        method: "POST",
+        timeout: 300000,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Length": Buffer.byteLength(body, "utf8"),
+        },
+      },
       (res) => {
-        let data = "";
         res.setEncoding("utf8");
-        res.on("data", (chunk) => (data += chunk));
+        let rawErr = "";
+        let buf = "";
+        let content = "";
+        const toolCalls = [];
+        let promptEvalCount = 0;
+        let evalCount = 0;
+        let evalDuration = 0;
+        let tokChunks = 0;
+        let firstTokMs = -1;
+        let lastTickMs = 0;
+        let prevTickChunks = 0;
+        const startMs = Date.now();
+
+        const processLine = (line) => {
+          const trimmed = line.trim();
+          if (!trimmed) return;
+          let chunk;
+          try { chunk = JSON.parse(trimmed); } catch { return; }
+          const m = chunk?.message;
+          if (m) {
+            let hasTok = false;
+            if (typeof m.content === "string" && m.content.length > 0) {
+              content += m.content;
+              hasTok = true;
+            } else if (typeof m.thinking === "string" && m.thinking.length > 0) {
+              hasTok = true;
+            }
+            if (Array.isArray(m.tool_calls) && m.tool_calls.length > 0) {
+              for (const tc of m.tool_calls) toolCalls.push(tc);
+              hasTok = true;
+            }
+            if (hasTok) {
+              const now = Date.now();
+              if (firstTokMs < 0) {
+                firstTokMs = now;
+                lastTickMs = now;
+              }
+              tokChunks++;
+            }
+          }
+          const now = Date.now();
+          if (onTick && firstTokMs >= 0 && now - lastTickMs >= 500 && tokChunks > prevTickChunks) {
+            const dtSec = (now - lastTickMs) / 1000;
+            const delta = tokChunks - prevTickChunks;
+            const liveTps = (delta >= 3 && dtSec >= 0.25)
+              ? Math.round((delta / dtSec) * 10) / 10
+              : Math.round((tokChunks / Math.max(0.1, (now - firstTokMs) / 1000)) * 10) / 10;
+            lastTickMs = now;
+            prevTickChunks = tokChunks;
+            try { onTick(liveTps); } catch {}
+          }
+          if (chunk?.done === true) {
+            if (chunk.prompt_eval_count) promptEvalCount = Number(chunk.prompt_eval_count);
+            if (chunk.eval_count) evalCount = Number(chunk.eval_count);
+            if (chunk.eval_duration) evalDuration = Number(chunk.eval_duration);
+          }
+        };
+
+        res.on("data", (chunk) => {
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            rawErr += chunk;
+            return;
+          }
+          buf += chunk;
+          let nl;
+          while ((nl = buf.indexOf("\n")) >= 0) {
+            processLine(buf.slice(0, nl));
+            buf = buf.slice(nl + 1);
+          }
+        });
         res.on("end", () => {
-          if (res.statusCode < 200 || res.statusCode >= 300) return reject(new Error(`Ollama HTTP ${res.statusCode}: ${data.slice(0, 240)}`));
-          try { resolvePromise(JSON.parse(data)); } catch (e) { reject(new Error(`Invalid JSON from Ollama: ${e.message}`)); }
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            return reject(new Error(`Ollama HTTP ${res.statusCode}: ${rawErr.slice(0, 240)}`));
+          }
+          if (buf.trim()) processLine(buf);
+          resolvePromise({
+            message: {
+              role: "assistant",
+              content,
+              ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
+            },
+            prompt_eval_count: promptEvalCount,
+            eval_count: evalCount,
+            eval_duration: evalDuration,
+            elapsed_ms: Date.now() - startMs,
+          });
         });
       }
     );
@@ -325,7 +604,7 @@ function saveState(jobFile, state) {
   writeFileSync(jobFile, JSON.stringify(state, null, 2), "utf8");
 }
 
-function recordTelemetryFinish(host, telemetryPort, model, state, totalPromptTok, totalCompTok, lastTps, durationMs) {
+function recordTelemetryFinish(host, state, totalPromptTok, totalCompTok, lastTps, durationMs) {
   const now = new Date().toISOString();
   const srcHost = process.env.COMPUTERNAME || "local";
   const rec = {
@@ -334,7 +613,7 @@ function recordTelemetryFinish(host, telemetryPort, model, state, totalPromptTok
     slot: state.slot || 0,
     sourceHost: srcHost,
     targetHost: host || "offline",
-    model,
+    model: MODEL,
     mode: "local-agent",
     summary: `${state.label}: ${state.summary || state.error || state.lastAction || "finished"}`.slice(0, 90),
     promptTokens: totalPromptTok,
@@ -350,19 +629,15 @@ function recordTelemetryFinish(host, telemetryPort, model, state, totalPromptTok
     appendFileSync(USAGE_LOG_FILE, `${now}\t${srcHost}\t${host || "offline"}\tlocal-agent\t${totalPromptTok * 4}\t${totalCompTok * 4}\n`, "utf8");
     writeFileSync(LAST_CALL_FILE, now, "utf8");
   } catch {}
-  postTelemetry(host, telemetryPort, "/ingest/finish", rec);
+  postTelemetry(host, "/ingest/finish", rec);
 }
 
 export async function runAgentJob(jobFile) {
   const state = JSON.parse(readFileSync(jobFile, "utf8"));
-  const cfg = loadConfig();
-  const model = String(cfg.model || "qwen2.5-coder:14b");
-  const ollamaPort = Number(cfg.ollamaPort || 11434);
-  const telemetryPort = Number(cfg.telemetryPort || 11435);
-  const maxSlots = Math.max(1, Number(cfg.maxSlots || 3));
-  const maxSteps = Math.max(1, Number(state.maxSteps || cfg.swarm?.agent?.maxSteps || 30));
-  const maxMinutes = Math.max(1, Number(state.maxMinutes || cfg.swarm?.agent?.maxMinutes || 20));
-  const allowList = Array.isArray(cfg.swarm?.agent?.commandAllowList) ? cfg.swarm.agent.commandAllowList : [];
+  const cfg = loadSwarmConfig();
+  const maxSteps = Math.max(1, Number(state.maxSteps || cfg.agent?.maxSteps || 30));
+  const maxMinutes = Math.max(1, Number(state.maxMinutes || cfg.agent?.maxMinutes || 20));
+  const allowList = Array.isArray(cfg.agent?.commandAllowList) ? cfg.agent.commandAllowList : [];
   const startMs = Date.now();
   const deadlineMs = startMs + maxMinutes * 60 * 1000;
 
@@ -373,38 +648,38 @@ export async function runAgentJob(jobFile) {
   state.lastAction = "starting";
   saveState(jobFile, state);
 
-  if (isQuietHours(cfg)) {
+  if (inQuietHours()) {
     state.status = "error";
-    state.error = "Quiet hours active";
+    state.error = "Quiet hours 00:30-06:00 Asia/Shanghai active";
     saveState(jobFile, state);
     return state;
   }
 
-  const host = await resolveOllamaHost(cfg);
+  const host = await resolveOllamaHost();
   if (!host) {
     state.status = "error";
-    state.error = `Ollama (${ollamaPort}) unreachable`;
+    state.error = "ServerPC Ollama (11434) unreachable";
     saveState(jobFile, state);
     return state;
   }
 
-  const slot = await acquireSlot(maxSlots, deadlineMs);
+  const slot = await acquireSlot(deadlineMs);
   if (!slot) {
     state.status = "error";
-    state.error = `Timed out waiting for one of the ${maxSlots} local slots`;
+    state.error = "Timed out waiting for one of the 3 local qwen4 slots";
     saveState(jobFile, state);
     return state;
   }
   state.slot = slot.slotNum;
   saveState(jobFile, state);
 
-  postTelemetry(host, telemetryPort, "/ingest/start", {
+  postTelemetry(host, "/ingest/start", {
     ts: new Date().toISOString(),
     jobId: state.jobId,
     slot: slot.slotNum,
     sourceHost: process.env.COMPUTERNAME || "local",
     targetHost: host,
-    model,
+    model: MODEL,
     mode: "local-agent",
     summary: `${state.label}: step 0/${maxSteps} — ${String(state.prompt || "").split(/\r?\n/)[0].slice(0, 60)}`,
     status: "running",
@@ -415,7 +690,7 @@ export async function runAgentJob(jobFile) {
     {
       role: "system",
       content: [
-        `You are local agent "${state.label}" running on ${model}.`,
+        `You are local agent "${state.label}" running on qwen4.`,
         `Workspace root: ${resolve(state.workspace)}`,
         `Owned paths you may write/edit: ${owns.length ? owns.join(", ") : "(read-only — no write paths owned)"}`,
         `Allowed run_command prefixes: ${allowList.join(", ")}`,
@@ -438,12 +713,32 @@ export async function runAgentJob(jobFile) {
         break;
       }
       state.step = step;
-      state.lastAction = `step ${step}/${maxSteps}: thinking`;
+      state.lastAction = `step ${step}/${maxSteps}: generating`;
       saveState(jobFile, state);
+      const srcHost = process.env.COMPUTERNAME || "local";
+      postTelemetry(host, "/ingest/tick", {
+        jobId: state.jobId,
+        slot: slot.slotNum,
+        sourceHost: srcHost,
+        mode: "local-agent",
+        tokensPerSec: lastTps,
+        summary: `${state.label}: ${state.lastAction}`,
+      });
 
-      const resp = await callOllamaChat(host, ollamaPort, model, messages);
-      totalPromptTok += Number(resp.prompt_eval_count || 0);
+      const resp = await callOllamaChat(host, messages, (liveTps) => {
+        state.tokensPerSec = liveTps;
+        postTelemetry(host, "/ingest/tick", {
+          jobId: state.jobId,
+          slot: slot.slotNum,
+          sourceHost: srcHost,
+          mode: "local-agent",
+          tokensPerSec: liveTps,
+          summary: `${state.label}: ${state.lastAction}`,
+        });
+      });
+      const pTok = Number(resp.prompt_eval_count || 0);
       const cTok = Number(resp.eval_count || 0);
+      totalPromptTok += pTok;
       totalCompTok += cTok;
       if (Number(resp.eval_duration || 0) > 0 && cTok > 0) {
         lastTps = Math.round((cTok / (Number(resp.eval_duration) / 1e9)) * 10) / 10;
@@ -452,7 +747,11 @@ export async function runAgentJob(jobFile) {
 
       const msg = resp.message || {};
       const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
-      messages.push({ role: "assistant", content: String(msg.content || ""), ...(toolCalls.length ? { tool_calls: toolCalls } : {}) });
+      messages.push({
+        role: "assistant",
+        content: String(msg.content || ""),
+        ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
+      });
 
       if (toolCalls.length === 0) {
         state.status = "done";
@@ -465,14 +764,27 @@ export async function runAgentJob(jobFile) {
       for (const tc of toolCalls) {
         const fnName = tc?.function?.name || "";
         let fnArgs = tc?.function?.arguments ?? {};
-        if (typeof fnArgs === "string") { try { fnArgs = JSON.parse(fnArgs); } catch { fnArgs = {}; } }
+        if (typeof fnArgs === "string") {
+          try { fnArgs = JSON.parse(fnArgs); } catch { fnArgs = {}; }
+        }
         const targetHint = fnArgs?.path || fnArgs?.command || fnArgs?.pattern || "";
         state.lastAction = `step ${step}/${maxSteps}: ${fnName}${targetHint ? " " + String(targetHint).slice(0, 40) : ""}`;
         saveState(jobFile, state);
-        postTelemetry(host, telemetryPort, "/ingest/tick", { jobId: state.jobId, tokensPerSec: lastTps, summary: `${state.label}: ${state.lastAction}` });
+        postTelemetry(host, "/ingest/tick", {
+          jobId: state.jobId,
+          slot: slot.slotNum,
+          sourceHost: srcHost,
+          mode: "local-agent",
+          tokensPerSec: 0,
+          summary: `${state.label}: ${state.lastAction}`,
+        });
 
         let result;
-        try { result = executeTool(fnName, fnArgs, ctx); } catch (err) { result = `Error: ${err.message}`; }
+        try {
+          result = executeTool(fnName, fnArgs, ctx);
+        } catch (err) {
+          result = `Error: ${err.message}`;
+        }
 
         if (typeof result === "string" && result.startsWith("__FINISH__:")) {
           state.status = "done";
@@ -481,9 +793,11 @@ export async function runAgentJob(jobFile) {
           finished = true;
           break;
         }
+
         messages.push({ role: "tool", content: String(result) });
       }
       if (finished) break;
+
       if (step === maxSteps) {
         state.status = "error";
         state.error = `Reached maxSteps (${maxSteps}) without calling finish()`;
@@ -496,11 +810,12 @@ export async function runAgentJob(jobFile) {
     releaseSlot(slot.slotPath);
     state.durationMs = Date.now() - startMs;
     saveState(jobFile, state);
-    recordTelemetryFinish(host, telemetryPort, model, state, totalPromptTok, totalCompTok, lastTps, state.durationMs);
+    recordTelemetryFinish(host, state, totalPromptTok, totalCompTok, lastTps, state.durationMs);
   }
   return state;
 }
 
+// CLI entrypoint
 const isDirect = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 if (isDirect) {
   const idx = process.argv.indexOf("--job-file");
@@ -509,5 +824,10 @@ if (isDirect) {
     process.stderr.write("Usage: node local-agent-runner.mjs --job-file <path>\n");
     process.exit(2);
   }
-  runAgentJob(jobFile).then(() => process.exit(0)).catch((err) => { process.stderr.write((err?.message || String(err)) + "\n"); process.exit(1); });
+  runAgentJob(jobFile)
+    .then(() => process.exit(0))
+    .catch((err) => {
+      process.stderr.write((err?.message || String(err)) + "\n");
+      process.exit(1);
+    });
 }

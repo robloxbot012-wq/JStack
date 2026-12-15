@@ -1,14 +1,15 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { extname, isAbsolute, join, resolve } from "node:path";
-import { isQuietHours, loadConfig, ROOT_DIR } from "./config.mjs";
+import { dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const cfg = loadConfig();
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = resolve(__dirname, "..");
 const STATE_DIR = join(ROOT_DIR, "state");
 const OPTOUT_DIR = join(STATE_DIR, "optout");
 const LAST_CALL_FILE = join(STATE_DIR, "last-call.txt");
 
-const MAX_FULL_LINES = Number(cfg.readGuardMaxLines || 150);
-const MAX_RANGE_LINES = Number(cfg.readGuardRangeMaxLines || 120);
+const MAX_FULL_LINES = 150;
+const MAX_RANGE_LINES = 120;
 const OPTOUT_TTL_MS = 2 * 60 * 60 * 1000;
 const LAST_CALL_TTL_MS = 15 * 60 * 1000;
 
@@ -87,7 +88,7 @@ process.stdin.on("end", () => {
     const payload = JSON.parse(raw || "{}");
     if (checkAndRecordOptout(payload)) return emitAllow();
     if (mode === "optout") return emitAllow();
-    if (isQuietHours(cfg)) return emitAllow();
+    if (inQuietHours()) return emitAllow();
 
     const args = payload.toolCall?.args || payload.tool_input || payload.input || payload;
     let filePath = String(

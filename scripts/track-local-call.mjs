@@ -11,11 +11,19 @@ process.stdin.on("data", (c) => (raw += c));
 process.stdin.on("end", () => {
   try {
     const payload = JSON.parse(raw || "{}");
-    const toolName = String(payload.toolCall?.name || payload.tool_name || "");
+    const toolName = String(
+      payload.toolCall?.name ||
+      payload.toolCall?.toolName ||
+      payload.toolCall?.args?.toolName ||
+      payload.toolCall?.args?.name ||
+      payload.tool_name ||
+      ""
+    );
     const args = payload.toolCall?.args || payload.tool_input || payload.input || {};
     const cmdLine = String(args.CommandLine || args.command || "");
+    const hay = `${toolName} ${cmdLine} ${raw.slice(0, 2000)}`;
 
-    const isLocalMcp = /local_(aide|skeleton|repomap|search|diff|run_triage|compact|swarm|agent_start|agent_status|agent_wait)/i.test(toolName);
+    const isLocalMcp = /local_(aide|skeleton|repomap|search|diff|run_triage|compact|swarm|agent_start|agent_status|agent_wait)/i.test(hay);
     const isLocalPs1 = /local-aide\.ps1/i.test(cmdLine);
     if (!isLocalMcp && !isLocalPs1) process.exit(0);
 
@@ -26,10 +34,10 @@ process.stdin.on("end", () => {
     mkdirSync(SESSIONS_DIR, { recursive: true });
     const now = new Date().toISOString();
     writeFileSync(join(SESSIONS_DIR, `${convKey}.call`), now, "utf8");
-    if (/local_swarm/i.test(toolName)) {
+    if (/local_swarm/i.test(hay)) {
       writeFileSync(join(SESSIONS_DIR, `${convKey}.swarm`), now, "utf8");
     }
-    if (/local_agent_start/i.test(toolName)) {
+    if (/local_agent_start/i.test(hay)) {
       writeFileSync(join(SESSIONS_DIR, `${convKey}.agents`), now, "utf8");
     }
   } catch {}

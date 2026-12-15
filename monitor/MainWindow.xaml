@@ -40,7 +40,7 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="210"/>
-            <RowDefinition Height="125"/>
+            <RowDefinition Height="138"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
@@ -63,6 +63,13 @@
                 <TextBlock x:Name="SubtitleText" Text="Connecting to ServerPC..." FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,4,0,0"/>
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Border x:Name="TrainingStagePill" Visibility="Collapsed" Margin="0,0,8,0" CornerRadius="10" Padding="10,4" Background="#1B2A42" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse x:Name="TrainingStageDot" Width="7" Height="7" Fill="{StaticResource AccentBlue}" Margin="0,0,6,0"/>
+                        <TextBlock x:Name="TrainingStageLabel" Text="Training" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentBlue}"/>
+                    </StackPanel>
+                </Border>
+                <Button x:Name="TrainNowButton" Content="Train Now" Style="{StaticResource ActionButton}" Click="TrainNowButton_Click" Margin="0,0,8,0" FontWeight="SemiBold" Background="#172538" BorderBrush="{StaticResource AccentBlue}" Foreground="{StaticResource AccentBlue}"/>
                 <Button Content="Mini-Bar" Style="{StaticResource ActionButton}" Click="MiniBarButton_Click" Margin="0,0,8,0"/>
                 <Button Content="Refresh" Style="{StaticResource ActionButton}" Click="RefreshButton_Click"/>
             </StackPanel>
@@ -87,7 +94,7 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom" Margin="0,6,0,2">
                         <TextBlock x:Name="KpiSlots" Text="0 / 3" FontFamily="Consolas" FontSize="28" FontWeight="Bold" Foreground="{StaticResource AccentBlue}"/>
                     </StackPanel>
-                    <TextBlock x:Name="KpiModelSub" Text="local ollama" FontSize="11" Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock x:Name="KpiModelSub" Text="qwen4-35b-a3b:iq4xs" FontSize="11" Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis"/>
                 </StackPanel>
             </Border>
 
@@ -150,14 +157,17 @@
             </Border>
         </Grid>
 
-        <!-- Active Tasks (3 Slots) -->
+        <!-- Current Tasks (Live Slots + Training + GPU Workload) -->
         <Border Grid.Row="3" Style="{StaticResource CardStyle}" Margin="0,0,0,12">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
-                <TextBlock Grid.Row="0" Text="ACTIVE TASKS (SERVERPC)" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,6"/>
+                <Grid Grid.Row="0" Margin="0,0,0,6">
+                    <TextBlock Text="CURRENT TASKS (SERVERPC)" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="CurrentTasksBadge" Text="Idle" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                </Grid>
                 <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
                     <StackPanel x:Name="ActiveTasksPanel"/>
                 </ScrollViewer>

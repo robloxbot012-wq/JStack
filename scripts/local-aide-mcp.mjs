@@ -1,5 +1,6 @@
-﻿import { spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -40,7 +41,38 @@ const SYMBOL_REGEXES = [
   /^\s*#{1,3}\s+.+/,
 ];
 
-function recordLocalTool(mode, inBytes, outBytes, summary = "") {
+function postTelemetryHost(host, body, onFail) {
+  try {
+    const req = http.request(
+      {
+        hostname: host,
+        port: 11435,
+        path: "/ingest/finish",
+        method: "POST",
+        timeout: 300,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Length": Buffer.byteLength(body, "utf8"),
+        },
+      },
+      (res) => { res.resume(); }
+    );
+    req.on("timeout", () => { req.destroy(); if (onFail) onFail(); });
+    req.on("error", () => { if (onFail) onFail(); });
+    req.write(body, "utf8");
+    req.end();
+  } catch {
+    if (onFail) onFail();
+  }
+}
+
+function countBpeTokens(text) {
+  if (!text) return 0;
+  const parts = String(text).match(/[A-Za-z]+|\d{1,3}|[^\sA-Za-z0-9]|\r?\n/g);
+  return parts ? parts.length : 0;
+}
+
+function recordLocalTool(mode, savedTokens, durationMs, inBytes, outBytes, summary = "") {
   try {
     mkdirSync(STATE_DIR, { recursive: true });
     const now = new Date().toISOString();
@@ -57,14 +89,16 @@ function recordLocalTool(mode, inBytes, outBytes, summary = "") {
       model: "zero-llm-parser",
       mode,
       summary: (summary || `${mode} scan`).slice(0, 90),
-      promptTokens: Math.max(1, Math.round(inBytes / 4)),
-      completionTokens: Math.max(1, Math.round(outBytes / 4)),
+      promptTokens: Math.max(0, savedTokens),
+      completionTokens: 0,
       tokensPerSec: 0,
-      durationMs: 15,
+      durationMs: Math.max(1, Math.round(durationMs)),
       cacheHit: false,
       status: "done",
     };
-    appendFileSync(TELEMETRY_FILE, JSON.stringify(rec) + "\n", "utf8");
+    const body = JSON.stringify(rec);
+    appendFileSync(TELEMETRY_FILE, body + "\n", "utf8");
+    postTelemetryHost("127.0.0.1", body, () => postTelemetryHost("192.168.137.1", body));
   } catch {}
 }
 
@@ -160,10 +194,15 @@ function runPsJson(payloadObj) {
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
+          try {
+            if (child.pid) {
+              spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+            }
+          } catch {}
           try { child.kill(); } catch {}
-          resolvePromise({ isError: true, text: "local-aide timed out after 600s" });
+          resolvePromise({ isError: true, text: "local-aide timed out after 150s (killed child to free ServerPC GPU slot)" });
         }
-      }, 600000);
+      }, 150000);
 
       child.stdout.on("data", (d) => { stdout += d.toString("utf8"); });
       child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
@@ -196,12 +235,12 @@ const TOOLS = [
   {
     name: "local_aide",
     description:
-      "MANDATORY token-saver: Route bulk file reading (via files[]), code drafting, unit tests, refactoring diffs, summarize, reword, classify, extract, translate, name, outline, list, shorten, and status sentences to your local Ollama model.",
+      "MANDATORY token-saver: Route bulk file reading (via files[]), code drafting, unit tests, refactoring diffs, summarize, reword, classify, extract, translate, name, outline, list, shorten, and status sentences to ServerPC qwen4-35b-a3b:iq4xs.",
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: "object",
       properties: {
-        prompt: { type: "string", description: "The task/prompt to send to your local Ollama model." },
+        prompt: { type: "string", description: "The task/prompt to send to qwen4-35b-a3b:iq4xs." },
         files: {
           type: "array",
           items: { type: "string" },
@@ -243,7 +282,7 @@ const TOOLS = [
   {
     name: "local_search",
     description:
-      "Zero-cloud-token codebase search: Runs rg/Select-String locally in searchDir for pattern and summarizes matches via your local Ollama model.",
+      "Zero-cloud-token codebase search: Runs rg/Select-String locally in searchDir for pattern and summarizes matches via qwen4-35b-a3b:iq4xs.",
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: "object",
@@ -258,7 +297,7 @@ const TOOLS = [
   {
     name: "local_diff",
     description:
-      "Zero-cloud-token git diff review: Runs git diff locally in repoDir and summarizes/reviews via your local Ollama model.",
+      "Zero-cloud-token git diff review: Runs git diff locally in repoDir and summarizes/reviews via qwen4-35b-a3b:iq4xs.",
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: "object",
@@ -272,7 +311,7 @@ const TOOLS = [
   {
     name: "local_run_triage",
     description:
-      "Zero-cloud-token build/test triage: Runs a command locally in cwd and has your local Ollama model triage long output or errors.",
+      "Zero-cloud-token build/test triage: Runs a command locally in cwd and has qwen4-35b-a3b:iq4xs triage long output or errors.",
     inputSchema: {
       type: "object",
       properties: {
@@ -286,7 +325,7 @@ const TOOLS = [
   {
     name: "local_compact",
     description:
-      "Context compactor: Uses your local Ollama model to compress long text, logs, or /swarm worker handoffs into a dense <=200-token summary.",
+      "Context compactor: Uses qwen4-35b-a3b:iq4xs to compress long text, logs, or /swarm worker handoffs into a dense <=200-token summary.",
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: "object",
@@ -300,14 +339,14 @@ const TOOLS = [
   {
     name: "local_swarm",
     description:
-      "Quick one-shot parallel prompts: Runs up to 3 parallel local Ollama text prompts (no file/command tools). For real /swarm subagents that read/edit files and unlock cloud workers, use local_agent_start instead.",
+      "Quick one-shot parallel prompts: Runs up to 3 parallel qwen4-35b-a3b:iq4xs text prompts on ServerPC (no file/command tools). For real /swarm subagents that read/edit files and unlock cloud workers, use local_agent_start instead.",
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: "object",
       properties: {
         tasks: {
           type: "array",
-          description: "List of worker tasks (runs up to 3 concurrently on your local Ollama model).",
+          description: "List of worker tasks (runs up to 3 concurrently on qwen4-35b-a3b:iq4xs).",
           items: {
             type: "object",
             properties: {
@@ -326,7 +365,7 @@ const TOOLS = [
   {
     name: "local_agent_start",
     description:
-      "MANDATORY /swarm first step: Spawns up to 3 real tool-calling local agents (local-1..3) that can list, read, search, edit owned files, and run allow-listed build/test commands with 0 cloud tokens. Returns job IDs immediately. Must be called BEFORE swarm{action:'add'} or Task subagents.",
+      "MANDATORY /swarm first step: Spawns up to 3 real tool-calling local qwen4-35b-a3b:iq4xs agents (local-1..3) that can list, read, search, edit owned files, and run allow-listed build/test commands with 0 cloud tokens. Returns job IDs immediately. Must be called BEFORE swarm{action:'add'} or Task subagents.",
     inputSchema: {
       type: "object",
       properties: {
@@ -338,9 +377,13 @@ const TOOLS = [
             properties: {
               name: { type: "string", description: "Short role name (e.g. 'parser-fix')." },
               prompt: { type: "string", description: "Full task brief for this local agent." },
-              owns: { type: "array", items: { type: "string" }, description: "Workspace-relative file paths or globs this agent may write/edit." },
+              owns: {
+                type: "array",
+                items: { type: "string" },
+                description: "Workspace-relative file paths or globs this agent is permitted to write/edit.",
+              },
               workspace: { type: "string", description: "Absolute path to the workspace root." },
-              maxSteps: { type: "number", description: "Optional step cap (default 30)." },
+              maxSteps: { type: "number", description: "Optional step cap (default from swarm-config.json, 30)." },
             },
             required: ["prompt"],
           },
@@ -351,23 +394,33 @@ const TOOLS = [
   },
   {
     name: "local_agent_status",
-    description: "Check status, current step, last action, files changed, tok/s, and summary/error of local agents launched by local_agent_start.",
+    description:
+      "Check status, current step, last action, files changed, tok/s, and summary/error of local qwen4 agents launched by local_agent_start.",
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: "object",
       properties: {
-        jobIds: { type: "array", items: { type: "string" }, description: "Job IDs returned by local_agent_start (omit to list recent agents)." },
+        jobIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Job IDs returned by local_agent_start (omit to list recent agents).",
+        },
       },
     },
   },
   {
     name: "local_agent_wait",
-    description: "Wait up to 50 seconds for local agents to finish and return their summaries, files changed, and status.",
+    description:
+      "Wait up to 50 seconds for local qwen4 agents to finish and return their summaries, files changed, and status.",
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: "object",
       properties: {
-        jobIds: { type: "array", items: { type: "string" }, description: "Job IDs returned by local_agent_start." },
+        jobIds: {
+          type: "array",
+          items: { type: "string" },
+          description: "Job IDs returned by local_agent_start.",
+        },
         timeoutSec: { type: "number", description: "Max seconds to wait (capped at 50)." },
       },
       required: ["jobIds"],
@@ -414,21 +467,36 @@ rl.on("line", async (line) => {
       const name = params?.name;
 
       if (name === "local_skeleton") {
+        const t0 = performance.now();
         const files = Array.isArray(a.files) ? a.files.map(String) : [];
         const maxLines = Number(a.maxLines || 120);
         const text = files.map((f) => extractSkeleton(f, maxLines)).join("\n\n");
-        const inBytes = files.reduce((acc, f) => {
-          try { return acc + (existsSync(f) ? statSync(f).size : 0); } catch { return acc; }
-        }, 0);
-        recordLocalTool("skeleton", inBytes, Buffer.byteLength(text, "utf8"));
+        let inBytes = 0;
+        let rawTokens = 0;
+        for (const f of files) {
+          try {
+            if (existsSync(f)) {
+              const st = statSync(f);
+              inBytes += st.size;
+              if (st.size <= MAX_SKELETON_BYTES) rawTokens += countBpeTokens(readFileSync(f, "utf8"));
+            }
+          } catch {}
+        }
+        const outTokens = countBpeTokens(text);
+        const savedTokens = Math.max(0, rawTokens - outTokens);
+        const label = files.length === 1 ? `Outlined ${files[0].split(/[\\/]/).pop()}` : `Outlined ${files.length} files`;
+        recordLocalTool("skeleton", savedTokens, performance.now() - t0, inBytes, Buffer.byteLength(text, "utf8"), label);
         send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError: false } });
         return;
       }
 
       if (name === "local_repomap") {
+        const t0 = performance.now();
         const dir = String(a.dir || defaultWorkspace());
         const text = buildRepoMap(dir, Number(a.maxFiles || 80));
-        recordLocalTool("repomap", Buffer.byteLength(dir, "utf8"), Buffer.byteLength(text, "utf8"));
+        const outTokens = countBpeTokens(text);
+        const label = `Mapped ${dir.split(/[\\/]/).filter(Boolean).pop() || dir}`;
+        recordLocalTool("repomap", outTokens, performance.now() - t0, Buffer.byteLength(dir, "utf8"), Buffer.byteLength(text, "utf8"), label);
         send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError: false } });
         return;
       }
@@ -448,14 +516,29 @@ rl.on("line", async (line) => {
           const ws = String(t.workspace || defaultWorkspace());
           const owns = Array.isArray(t.owns) ? t.owns.map(String).filter(Boolean) : [];
           const initState = {
-            jobId, label, name: String(t.name || label), prompt: String(t.prompt || ""),
-            owns, workspace: ws, maxSteps: t.maxSteps ? Number(t.maxSteps) : undefined,
-            status: "queued", step: 0, lastAction: "queued", filesChanged: [],
-            summary: "", error: "", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+            jobId,
+            label,
+            name: String(t.name || label),
+            prompt: String(t.prompt || ""),
+            owns,
+            workspace: ws,
+            maxSteps: t.maxSteps ? Number(t.maxSteps) : undefined,
+            status: "queued",
+            step: 0,
+            lastAction: "queued",
+            filesChanged: [],
+            summary: "",
+            error: "",
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
           };
           const jobFile = join(AGENTS_DIR, `${jobId}.json`);
           writeFileSync(jobFile, JSON.stringify(initState, null, 2), "utf8");
-          const child = spawn(process.execPath, [RUNNER_SCRIPT, "--job-file", jobFile], { detached: true, stdio: "ignore", windowsHide: true });
+          const child = spawn(process.execPath, [RUNNER_SCRIPT, "--job-file", jobFile], {
+            detached: true,
+            stdio: "ignore",
+            windowsHide: true,
+          });
           child.unref();
           launched.push({ jobId, label, name: initState.name, owns, workspace: ws });
         }
@@ -467,7 +550,10 @@ rl.on("line", async (line) => {
         send({
           jsonrpc: "2.0",
           id,
-          result: { content: [{ type: "text", text: JSON.stringify({ jobIds: launched.map((x) => x.jobId), agents: launched }, null, 2) }], isError: false },
+          result: {
+            content: [{ type: "text", text: JSON.stringify({ jobIds: launched.map((x) => x.jobId), agents: launched }, null, 2) }],
+            isError: false,
+          },
         });
         return;
       }
@@ -489,12 +575,21 @@ rl.on("line", async (line) => {
           try {
             const st = JSON.parse(readFileSync(fp, "utf8"));
             return {
-              jobId: st.jobId, label: st.label, name: st.name, status: st.status,
-              step: st.step, maxSteps: st.maxSteps, lastAction: st.lastAction,
-              filesChanged: st.filesChanged || [], tokensPerSec: st.tokensPerSec || 0,
-              summary: st.summary || "", error: st.error || "",
+              jobId: st.jobId,
+              label: st.label,
+              name: st.name,
+              status: st.status,
+              step: st.step,
+              maxSteps: st.maxSteps,
+              lastAction: st.lastAction,
+              filesChanged: st.filesChanged || [],
+              tokensPerSec: st.tokensPerSec || 0,
+              summary: st.summary || "",
+              error: st.error || "",
             };
-          } catch (e) { return { jobId: jid, status: "read_error", error: e.message }; }
+          } catch (e) {
+            return { jobId: jid, status: "read_error", error: e.message };
+          }
         });
         send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(statuses, null, 2) }], isError: false } });
         return;
@@ -508,21 +603,29 @@ rl.on("line", async (line) => {
         }
         const timeoutSec = Math.min(50, Math.max(1, Number(a.timeoutSec || 45)));
         const deadline = Date.now() + timeoutSec * 1000;
-        const readAll = () => ids.map((jid) => {
-          const fp = join(AGENTS_DIR, `${jid}.json`);
-          if (!existsSync(fp)) return { jobId: jid, status: "not_found" };
-          try { return JSON.parse(readFileSync(fp, "utf8")); } catch { return { jobId: jid, status: "running" }; }
-        });
+        const readAll = () =>
+          ids.map((jid) => {
+            const fp = join(AGENTS_DIR, `${jid}.json`);
+            if (!existsSync(fp)) return { jobId: jid, status: "not_found" };
+            try { return JSON.parse(readFileSync(fp, "utf8")); } catch { return { jobId: jid, status: "running" }; }
+          });
         let cur = readAll();
         while (Date.now() < deadline && cur.some((s) => s.status === "queued" || s.status === "running")) {
           await new Promise((r) => setTimeout(r, 400));
           cur = readAll();
         }
         const out = cur.map((st) => ({
-          jobId: st.jobId, label: st.label, name: st.name, status: st.status,
-          step: st.step, maxSteps: st.maxSteps, lastAction: st.lastAction,
-          filesChanged: st.filesChanged || [], tokensPerSec: st.tokensPerSec || 0,
-          summary: st.summary || "", error: st.error || "",
+          jobId: st.jobId,
+          label: st.label,
+          name: st.name,
+          status: st.status,
+          step: st.step,
+          maxSteps: st.maxSteps,
+          lastAction: st.lastAction,
+          filesChanged: st.filesChanged || [],
+          tokensPerSec: st.tokensPerSec || 0,
+          summary: st.summary || "",
+          error: st.error || "",
         }));
         send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(out, null, 2) }], isError: false } });
         return;

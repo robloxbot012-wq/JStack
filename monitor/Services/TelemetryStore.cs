@@ -23,7 +23,6 @@ public sealed class TelemetryStore
     private readonly Queue<double> _vramSeries = new();
     private const int SeriesCapacity = 120;
     private long _lastTelemetryFileLen = -1;
-    private long _lastUsageFileLen = -1;
 
     public TelemetryStore(string stateDir)
     {
@@ -32,26 +31,36 @@ public sealed class TelemetryStore
         _usageLogPath = Path.Combine(stateDir, "usage.log");
         _slotsDir = Path.Combine(stateDir, "slots");
         Directory.CreateDirectory(stateDir);
-        for (int i = 0; i < SeriesCapacity; i++)
-        {
-            _tpsSeries.Enqueue(0);
-            _gpuSeries.Enqueue(0);
-            _vramSeries.Enqueue(0);
-        }
         ReloadFromDisk();
+    }
+
+    public void RecordTick(TelemetryEvent ev)
+    {
+        if (string.IsNullOrWhiteSpace(ev.JobId)) return;
+        lock (_lock)
+        {
+            if (!_activeJobs.TryGetValue(ev.JobId, out var job))
+            {
+                job = new ActiveJob
+                {
+                    JobId = ev.JobId,
+                    Slot = ev.Slot > 0 ? ev.Slot : 1,
+                    SourceHost = string.IsNullOrWhiteSpace(ev.SourceHost) ? Environment.MachineName : ev.SourceHost,
+                    Mode = string.IsNullOrWhiteSpace(ev.Mode) ? "prompt" : ev.Mode,
+                    Summary = string.IsNullOrWhiteSpace(ev.Summary) ? "Running local task..." : ev.Summary,
+                    StartedUtc = DateTime.UtcNow
+                };
+                _activeJobs[ev.JobId] = job;
+            }
+            job.LiveTps = Math.Max(0, Math.Round(ev.TokensPerSec, 1));
+            if (!string.IsNullOrWhiteSpace(ev.Summary)) job.Summary = ev.Summary;
+            if (ev.Slot > 0) job.Slot = ev.Slot;
+        }
     }
 
     public void RecordTick(string jobId, double liveTps, string? summary = null)
     {
-        if (string.IsNullOrWhiteSpace(jobId)) return;
-        lock (_lock)
-        {
-            if (_activeJobs.TryGetValue(jobId, out var job))
-            {
-                job.LiveTps = Math.Max(0, Math.Round(liveTps, 1));
-                if (!string.IsNullOrWhiteSpace(summary)) job.Summary = summary;
-            }
-        }
+        RecordTick(new TelemetryEvent { JobId = jobId, TokensPerSec = liveTps, Summary = summary ?? "" });
     }
 
     public void SampleTick(GpuInfo gpu)
@@ -154,52 +163,16 @@ public sealed class TelemetryStore
                 }
             }
 
-            // Backfill legacy usage.log lines if telemetry.jsonl is still empty
-            if (_events.Count == 0 && File.Exists(_usageLogPath))
-            {
-                var len = new FileInfo(_usageLogPath).Length;
-                if (len != _lastUsageFileLen)
-                {
-                    _lastUsageFileLen = len;
-                    try
-                    {
-                        using var fs = new FileStream(_usageLogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                        using var sr = new StreamReader(fs);
-                        string? line;
-                        int idx = 0;
-                        while ((line = sr.ReadLine()) != null)
-                        {
-                            var parts = line.Split('\t');
-                            if (parts.Length < 5) continue;
-                            long.TryParse(parts[4], out var pBytes);
-                            long rBytes = parts.Length >= 6 && long.TryParse(parts[5], out var rb) ? rb : 0;
-                            var rawMode = parts[3];
-                            bool cacheHit = rawMode.StartsWith("cache-hit:") || rawMode.StartsWith("reuse:");
-                            var mode = rawMode.Contains(':') ? rawMode.Split(':')[1] : rawMode;
-                            var ev = new TelemetryEvent
-                            {
-                                Ts = parts[0],
-                                JobId = $"legacy-{idx++}",
-                                SourceHost = parts[1],
-                                TargetHost = parts[2],
-                                Mode = mode,
-                                Summary = $"{mode} task (usage.log)",
-                                PromptTokens = Math.Max(1, pBytes / 4),
-                                CompletionTokens = Math.Max(1, rBytes / 4),
-                                CacheHit = cacheHit,
-                                Status = "done"
-                            };
-                            var key = $"{ev.JobId}|{ev.Ts}|{ev.Mode}";
-                            if (_seenKeys.Add(key)) _events.Add(ev);
-                        }
-                    }
-                    catch { }
-                }
-            }
+            // Only real measured telemetry.jsonl records are loaded (never estimated bytes/4 usage.log backfill)
         }
     }
 
-    public static bool IsQuietHours() => AppConfig.Load().IsInQuietHours();
+    public static bool IsQuietHours()
+    {
+        var utc8 = DateTime.UtcNow.AddHours(8);
+        int hm = utc8.Hour * 100 + utc8.Minute;
+        return hm >= 30 && hm < 600;
+    }
 
     public StatsSnapshot BuildSnapshot(string source, string serverHost, bool serverOnline, GpuInfo gpu, List<OllamaModelInfo> loadedModels)
     {
@@ -273,7 +246,7 @@ public sealed class TelemetryStore
                 ServerOnline = serverOnline,
                 QuietHours = IsQuietHours(),
                 ServerHost = serverHost,
-                MaxSlots = AppConfig.Load().MaxSlots,
+                MaxSlots = 3,
                 ActiveSlots = Math.Max(activeList.Count, lockCount),
                 CurrentTps = currentTps,
                 AvgTps = avgTps,

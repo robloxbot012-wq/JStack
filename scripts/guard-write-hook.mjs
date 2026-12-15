@@ -1,9 +1,10 @@
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
-import { join } from "node:path";
-import { isQuietHours, loadConfig, ROOT_DIR } from "./config.mjs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const cfg = loadConfig();
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = resolve(__dirname, "..");
 const STATE_DIR = join(ROOT_DIR, "state");
 const OPTOUT_DIR = join(STATE_DIR, "optout");
 const LAST_CALL_FILE = join(STATE_DIR, "last-call.txt");
@@ -92,7 +93,7 @@ process.stdin.on("end", async () => {
   try {
     const payload = JSON.parse(raw || "{}");
     if (checkAndRecordOptout(payload)) return emitAllow();
-    if (isQuietHours(cfg)) return emitAllow();
+    if (inQuietHours()) return emitAllow();
 
     const args = payload.toolCall?.args || payload.tool_input || payload.input || payload;
     const filePath = String(
@@ -109,19 +110,20 @@ process.stdin.on("end", async () => {
       if (existsSync(convFile) && Date.now() - statSync(convFile).mtimeMs <= MAX_AGE_MS) {
         return emitAllow();
       }
-    } else if (existsSync(LAST_CALL_FILE)) {
+    }
+    if (existsSync(LAST_CALL_FILE)) {
       const ageMs = Date.now() - statSync(LAST_CALL_FILE).mtimeMs;
       if (ageMs <= MAX_AGE_MS) return emitAllow();
     }
 
-    let up = false;
-    for (const h of cfg.ollamaHosts) {
-      if (await checkPort(h, Number(cfg.ollamaPort || 11434))) { up = true; break; }
-    }
+    const up =
+      (await checkPort("127.0.0.1", 11434)) ||
+      (await checkPort("192.168.137.1", 11434)) ||
+      (await checkPort("192.168.1.29", 11434));
     if (!up) return emitAllow();
 
     const msg =
-      "Blocked write/edit: You have not called local_aide yet in this task. Call local_aide(prompt=...) (or local_skeleton / local_repomap) to draft or analyze locally first, then apply the edits.";
+      "Blocked write/edit: You have not called local_aide yet in this task. Call local_aide(prompt=...) (or local_skeleton / local_repomap) to draft or analyze with qwen4-35b-a3b:iq4xs first, then apply the edits.";
     return emitDeny(msg);
   } catch {
     return emitAllow();
