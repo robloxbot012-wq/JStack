@@ -33,14 +33,58 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <Style x:Key="SegmentedButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{StaticResource TextSecondary}"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="10,4"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="5" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="StageBadgeStyle" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource BgCardAlt}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource BorderHairline}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Padding" Value="8,4"/>
+            <Setter Property="Height" Value="28"/>
+        </Style>
+        <Style x:Key="SelectableText" TargetType="TextBox">
+            <Setter Property="IsReadOnly" Value="True"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Margin" Value="0"/>
+            <Setter Property="IsTabStop" Value="False"/>
+            <Setter Property="CaretBrush" Value="Transparent"/>
+            <Setter Property="SelectionBrush" Value="#388BFD"/>
+            <Setter Property="SelectionOpacity" Value="0.45"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Cursor" Value="IBeam"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <ScrollViewer x:Name="PART_ContentHost" Focusable="False" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden" Background="Transparent"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <Grid Margin="18">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="210"/>
-            <RowDefinition Height="138"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
@@ -50,7 +94,7 @@
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <StackPanel Orientation="Vertical">
+            <StackPanel Orientation="Vertical" Margin="0,0,12,0">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="Local-Aide Monitor" FontSize="20" FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}"/>
                     <Border x:Name="StatusPill" Margin="12,0,0,0" CornerRadius="10" Padding="10,3" Background="#1B3A26" VerticalAlignment="Center">
@@ -60,13 +104,24 @@
                         </StackPanel>
                     </Border>
                 </StackPanel>
-                <TextBlock x:Name="SubtitleText" Text="Connecting to ServerPC..." FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,4,0,0"/>
+                <TextBox x:Name="SubtitleText" Style="{StaticResource SelectableText}" Text="Connecting to ServerPC..." FontSize="12" Foreground="{StaticResource TextSecondary}" Margin="0,4,0,0"/>
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                 <Border x:Name="TrainingStagePill" Visibility="Collapsed" Margin="0,0,8,0" CornerRadius="10" Padding="10,4" Background="#1B2A42" VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <Ellipse x:Name="TrainingStageDot" Width="7" Height="7" Fill="{StaticResource AccentBlue}" Margin="0,0,6,0"/>
-                        <TextBlock x:Name="TrainingStageLabel" Text="Training" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentBlue}"/>
+                        <TextBlock x:Name="TrainingStageLabel" Text="Training" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource AccentBlue}" MaxWidth="160" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                </Border>
+                <Border Background="{StaticResource BgCard}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1" CornerRadius="7" Padding="2" Margin="0,0,8,0" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="InferenceViewButton" Content="Inference" Style="{StaticResource SegmentedButton}" Click="InferenceViewButton_Click"/>
+                        <Button x:Name="TrainingViewButton" Style="{StaticResource SegmentedButton}" Click="TrainingViewButton_Click" Margin="2,0,0,0">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse x:Name="TrainingTabDot" Width="6" Height="6" Fill="{StaticResource AccentPurple}" Margin="0,0,5,0" Visibility="Collapsed"/>
+                                <TextBlock Text="Training"/>
+                            </StackPanel>
+                        </Button>
                     </StackPanel>
                 </Border>
                 <Button x:Name="TrainNowButton" Content="Train Now" Style="{StaticResource ActionButton}" Click="TrainNowButton_Click" Margin="0,0,8,0" FontWeight="SemiBold" Background="#172538" BorderBrush="{StaticResource AccentBlue}" Foreground="{StaticResource AccentBlue}"/>
@@ -75,138 +130,358 @@
             </StackPanel>
         </Grid>
 
-        <!-- 4 KPI Hero Cards -->
-        <UniformGrid Grid.Row="1" Columns="4" Margin="0,0,0,12">
-            <Border Style="{StaticResource CardStyle}" Margin="0,0,6,0">
-                <StackPanel>
-                    <TextBlock Text="LIVE SPEED" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom" Margin="0,6,0,2">
-                        <TextBlock x:Name="KpiTps" Text="0.0" FontFamily="Consolas" FontSize="28" FontWeight="Bold" Foreground="{StaticResource AccentGreen}"/>
-                        <TextBlock Text=" tok/s" FontSize="12.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Bottom" Margin="2,0,0,5"/>
+        <!-- Inference View -->
+        <Grid x:Name="InferenceGrid" Grid.Row="1" Visibility="Visible">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="210"/>
+                <RowDefinition Height="138"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+
+            <!-- 4 KPI Hero Cards -->
+            <UniformGrid Grid.Row="0" Columns="4" Margin="0,0,0,12">
+                <Border Style="{StaticResource CardStyle}" Margin="0,0,6,0">
+                    <StackPanel>
+                        <TextBlock Text="LIVE SPEED" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom" Margin="0,6,0,2">
+                            <TextBox x:Name="KpiTps" Style="{StaticResource SelectableText}" Text="0.0" FontFamily="Consolas" FontSize="28" FontWeight="Bold" Foreground="{StaticResource AccentGreen}"/>
+                            <TextBlock Text=" tok/s" FontSize="12.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Bottom" Margin="2,0,0,5"/>
+                        </StackPanel>
+                        <TextBox x:Name="KpiTpsSub" Style="{StaticResource SelectableText}" Text="Last 0.0 • Avg 0.0 • Peak 0.0" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
                     </StackPanel>
-                    <TextBlock x:Name="KpiTpsSub" Text="Last 0.0 • Avg 0.0 • Peak 0.0" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
-                </StackPanel>
-            </Border>
+                </Border>
 
-            <Border Style="{StaticResource CardStyle}" Margin="6,0,6,0">
-                <StackPanel>
-                    <TextBlock Text="ACTIVE SLOTS" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom" Margin="0,6,0,2">
-                        <TextBlock x:Name="KpiSlots" Text="0 / 3" FontFamily="Consolas" FontSize="28" FontWeight="Bold" Foreground="{StaticResource AccentBlue}"/>
+                <Border Style="{StaticResource CardStyle}" Margin="6,0,6,0">
+                    <StackPanel>
+                        <TextBlock Text="ACTIVE SLOTS" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom" Margin="0,6,0,2">
+                            <TextBox x:Name="KpiSlots" Style="{StaticResource SelectableText}" Text="0 / 3" FontFamily="Consolas" FontSize="28" FontWeight="Bold" Foreground="{StaticResource AccentBlue}"/>
+                        </StackPanel>
+                        <TextBox x:Name="KpiModelSub" Style="{StaticResource SelectableText}" Text="qwen4-35b-a3b:iq4xs" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
                     </StackPanel>
-                    <TextBlock x:Name="KpiModelSub" Text="qwen4-35b-a3b:iq4xs" FontSize="11" Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis"/>
-                </StackPanel>
-            </Border>
+                </Border>
 
-            <Border Style="{StaticResource CardStyle}" Margin="6,0,6,0">
-                <StackPanel>
-                    <TextBlock Text="CLOUD TOKENS SAVED" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
-                    <TextBlock x:Name="KpiSaved" Text="0" FontFamily="Consolas" FontSize="28" FontWeight="Bold" Foreground="{StaticResource AccentPurple}" Margin="0,6,0,2"/>
-                    <TextBlock x:Name="KpiSavedSub" Text="Today: 0 • 0 calls" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
-                </StackPanel>
-            </Border>
-
-            <Border Style="{StaticResource CardStyle}" Margin="6,0,0,0">
-                <StackPanel>
-                    <TextBlock Text="SERVERPC GPU" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom" Margin="0,6,0,2">
-                        <TextBlock x:Name="KpiGpu" Text="0%" FontFamily="Consolas" FontSize="28" FontWeight="Bold" Foreground="{StaticResource AccentBlue}"/>
-                        <TextBlock x:Name="KpiTemp" Text="" FontFamily="Consolas" FontSize="12.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Bottom" Margin="6,0,0,5"/>
+                <Border Style="{StaticResource CardStyle}" Margin="6,0,6,0">
+                    <StackPanel>
+                        <TextBlock Text="CLOUD TOKENS SAVED" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
+                        <TextBox x:Name="KpiSaved" Style="{StaticResource SelectableText}" Text="0" FontFamily="Consolas" FontSize="28" FontWeight="Bold" Foreground="{StaticResource AccentPurple}" Margin="0,6,0,2"/>
+                        <TextBox x:Name="KpiSavedSub" Style="{StaticResource SelectableText}" Text="Today: 0 • 0 calls" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
                     </StackPanel>
-                    <TextBlock x:Name="KpiGpuSub" Text="Cache: 0.0%" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis"/>
-                </StackPanel>
-            </Border>
-        </UniformGrid>
+                </Border>
 
-        <!-- Real-Time High-Fidelity Charts Row (Tok/s + GPU/VRAM) -->
-        <Grid Grid.Row="2" Margin="0,0,0,12">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="12"/>
-                <ColumnDefinition Width="*"/>
-            </Grid.ColumnDefinitions>
+                <Border Style="{StaticResource CardStyle}" Margin="6,0,0,0">
+                    <StackPanel>
+                        <TextBlock Text="SERVERPC GPU" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom" Margin="0,6,0,2">
+                            <TextBox x:Name="KpiGpu" Style="{StaticResource SelectableText}" Text="0%" FontFamily="Consolas" FontSize="28" FontWeight="Bold" Foreground="{StaticResource AccentBlue}"/>
+                            <TextBox x:Name="KpiTemp" Style="{StaticResource SelectableText}" Text="" FontFamily="Consolas" FontSize="12.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Bottom" Margin="6,0,0,5"/>
+                        </StackPanel>
+                        <TextBox x:Name="KpiGpuSub" Style="{StaticResource SelectableText}" Text="Cache: 0.0%" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
+                    </StackPanel>
+                </Border>
+            </UniformGrid>
 
-            <!-- Live Tok/s Chart -->
-            <Border Grid.Column="0" Style="{StaticResource CardStyle}">
+            <!-- Real-Time High-Fidelity Charts Row (Tok/s + GPU/VRAM) -->
+            <Grid Grid.Row="1" Margin="0,0,0,12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="12"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- Live Tok/s Chart -->
+                <Border Grid.Column="0" Style="{StaticResource CardStyle}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <Grid Grid.Row="0" Margin="0,0,0,8">
+                            <TextBlock Text="TOKENS / SEC (REAL-TIME • 2M)" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
+                            <TextBlock x:Name="TpsChartLabel" Text="0.0 tok/s" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource AccentGreen}" HorizontalAlignment="Right"/>
+                        </Grid>
+                        <Canvas x:Name="TpsCanvas" Grid.Row="1" ClipToBounds="True" SizeChanged="Charts_SizeChanged"/>
+                    </Grid>
+                </Border>
+
+                <!-- Live GPU & VRAM Chart -->
+                <Border Grid.Column="2" Style="{StaticResource CardStyle}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <Grid Grid.Row="0" Margin="0,0,0,8">
+                            <TextBlock Text="GPU &amp; VRAM USAGE (REAL-TIME • 2M)" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
+                            <TextBlock x:Name="GpuChartLabel" Text="GPU 0% • VRAM 0%" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource AccentBlue}" HorizontalAlignment="Right"/>
+                        </Grid>
+                        <Canvas x:Name="GpuCanvas" Grid.Row="1" ClipToBounds="True" SizeChanged="Charts_SizeChanged"/>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- Current Tasks (Live Slots + Training + GPU Workload) -->
+            <Border Grid.Row="2" Style="{StaticResource CardStyle}" Margin="0,0,0,12">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
-                    <Grid Grid.Row="0" Margin="0,0,0,8">
-                        <TextBlock Text="TOKENS / SEC (REAL-TIME • 2M)" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
-                        <TextBlock x:Name="TpsChartLabel" Text="0.0 tok/s" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource AccentGreen}" HorizontalAlignment="Right"/>
+                    <Grid Grid.Row="0" Margin="0,0,0,6">
+                        <TextBlock Text="CURRENT TASKS (SERVERPC)" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="CurrentTasksBadge" Text="Idle" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                     </Grid>
-                    <Canvas x:Name="TpsCanvas" Grid.Row="1" ClipToBounds="True" SizeChanged="Charts_SizeChanged"/>
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="ActiveTasksPanel"/>
+                    </ScrollViewer>
                 </Grid>
             </Border>
 
-            <!-- Live GPU & VRAM Chart -->
-            <Border Grid.Column="2" Style="{StaticResource CardStyle}">
-                <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="*"/>
-                    </Grid.RowDefinitions>
-                    <Grid Grid.Row="0" Margin="0,0,0,8">
-                        <TextBlock Text="GPU &amp; VRAM USAGE (REAL-TIME • 2M)" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
-                        <TextBlock x:Name="GpuChartLabel" Text="GPU 0% • VRAM 0%" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource AccentBlue}" HorizontalAlignment="Right"/>
+            <!-- Bottom Row: Tool Breakdown + Recent Completed Tasks -->
+            <Grid Grid.Row="3">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="0.72*"/>
+                    <ColumnDefinition Width="12"/>
+                    <ColumnDefinition Width="1.58*"/>
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0" Style="{StaticResource CardStyle}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <TextBlock Grid.Row="0" Text="TOOL BREAKDOWN" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,10"/>
+                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="ModeBreakdownPanel"/>
+                        </ScrollViewer>
                     </Grid>
-                    <Canvas x:Name="GpuCanvas" Grid.Row="1" ClipToBounds="True" SizeChanged="Charts_SizeChanged"/>
-                </Grid>
-            </Border>
+                </Border>
+
+                <Border Grid.Column="2" Style="{StaticResource CardStyle}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <TextBlock Grid.Row="0" Text="RECENT COMPLETED TASKS" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8"/>
+                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="RecentJobsPanel"/>
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
+            </Grid>
         </Grid>
 
-        <!-- Current Tasks (Live Slots + Training + GPU Workload) -->
-        <Border Grid.Row="3" Style="{StaticResource CardStyle}" Margin="0,0,0,12">
-            <Grid>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="*"/>
-                </Grid.RowDefinitions>
-                <Grid Grid.Row="0" Margin="0,0,0,6">
-                    <TextBlock Text="CURRENT TASKS (SERVERPC)" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="CurrentTasksBadge" Text="Idle" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
-                </Grid>
-                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-                    <StackPanel x:Name="ActiveTasksPanel"/>
-                </ScrollViewer>
+        <!-- Training View -->
+        <Grid x:Name="TrainingGrid" Grid.Row="1" Visibility="Collapsed">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="210"/>
+                <RowDefinition Height="138"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+
+            <!-- Row 1: 4 Training KPI Hero Cards -->
+            <UniformGrid Grid.Row="0" Columns="4" Margin="0,0,0,12">
+                <Border Style="{StaticResource CardStyle}" Margin="0,0,6,0">
+                    <StackPanel>
+                        <TextBlock Text="TRAINING LOSS" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
+                        <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left" Height="34" Margin="0,6,0,2">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom">
+                                <TextBox x:Name="TrainKpiLoss" Style="{StaticResource SelectableText}" Text="—" FontFamily="Consolas" FontSize="28" FontWeight="Bold" Foreground="{StaticResource AccentPurple}"/>
+                                <TextBox x:Name="TrainKpiLossDelta" Style="{StaticResource SelectableText}" Text="" FontFamily="Consolas" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource AccentGreen}" VerticalAlignment="Bottom" Margin="8,0,0,5"/>
+                            </StackPanel>
+                        </Viewbox>
+                        <TextBox x:Name="TrainKpiLossSub" Style="{StaticResource SelectableText}" Text="Start — → Best — • Eval —" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource CardStyle}" Margin="6,0,6,0">
+                    <StackPanel>
+                        <TextBlock Text="STEP / PROGRESS" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
+                        <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left" Height="34" Margin="0,6,0,2">
+                            <TextBox x:Name="TrainKpiStep" Style="{StaticResource SelectableText}" Text="—" FontFamily="Consolas" FontSize="28" FontWeight="Bold" Foreground="{StaticResource AccentBlue}"/>
+                        </Viewbox>
+                        <TextBox x:Name="TrainKpiStepSub" Style="{StaticResource SelectableText}" Text="Epoch — • 0% • ETA —" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource CardStyle}" Margin="6,0,6,0">
+                    <StackPanel>
+                        <TextBlock Text="TRAIN SPEED &amp; LR" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
+                        <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left" Height="34" Margin="0,6,0,2">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom">
+                                <TextBox x:Name="TrainKpiSpeed" Style="{StaticResource SelectableText}" Text="—" FontFamily="Consolas" FontSize="28" FontWeight="Bold" Foreground="{StaticResource AccentGreen}"/>
+                                <TextBlock x:Name="TrainKpiSpeedUnit" Text="" FontSize="12.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Bottom" Margin="2,0,0,5"/>
+                            </StackPanel>
+                        </Viewbox>
+                        <TextBox x:Name="TrainKpiSpeedSub" Style="{StaticResource SelectableText}" Text="LR — • Grad —" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource CardStyle}" Margin="6,0,0,0">
+                    <StackPanel>
+                        <TextBlock Text="SERVERPC GPU" FontSize="10.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
+                        <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left" Height="34" Margin="0,6,0,2">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom">
+                                <TextBox x:Name="TrainKpiGpu" Style="{StaticResource SelectableText}" Text="0%" FontFamily="Consolas" FontSize="28" FontWeight="Bold" Foreground="{StaticResource AccentBlue}"/>
+                                <TextBox x:Name="TrainKpiTemp" Style="{StaticResource SelectableText}" Text="" FontFamily="Consolas" FontSize="12.5" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Bottom" Margin="6,0,0,5"/>
+                            </StackPanel>
+                        </Viewbox>
+                        <TextBox x:Name="TrainKpiGpuSub" Style="{StaticResource SelectableText}" Text="VRAM 0.0/0.0GB" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextSecondary}"/>
+                    </StackPanel>
+                </Border>
+            </UniformGrid>
+
+            <!-- Row 2: 2 Real-Time High-Fidelity Charts (Loss Curve + Live GPU/VRAM) -->
+            <Grid Grid.Row="1" Margin="0,0,0,12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="12"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- Training Loss Curve -->
+                <Border Grid.Column="0" Style="{StaticResource CardStyle}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <Grid Grid.Row="0" Margin="0,0,0,8">
+                            <TextBlock Text="TRAINING LOSS CURVE (LIVE)" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
+                            <TextBlock x:Name="TrainLossChartLabel" Text="Now — • Best —" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource AccentPurple}" HorizontalAlignment="Right"/>
+                        </Grid>
+                        <Canvas x:Name="TrainLossCanvas" Grid.Row="1" ClipToBounds="True" SizeChanged="Charts_SizeChanged"/>
+                    </Grid>
+                </Border>
+
+                <!-- Live GPU & VRAM Chart (Kept!) -->
+                <Border Grid.Column="2" Style="{StaticResource CardStyle}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <Grid Grid.Row="0" Margin="0,0,0,8">
+                            <TextBlock Text="GPU &amp; VRAM USAGE (REAL-TIME • 2M)" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}"/>
+                            <TextBlock x:Name="TrainGpuChartLabel" Text="GPU 0% • VRAM 0%" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource AccentBlue}" HorizontalAlignment="Right"/>
+                        </Grid>
+                        <Canvas x:Name="TrainGpuCanvas" Grid.Row="1" ClipToBounds="True" SizeChanged="Charts_SizeChanged"/>
+                    </Grid>
+                </Border>
             </Grid>
-        </Border>
 
-        <!-- Bottom Row: Tool Breakdown + Recent Completed Tasks -->
-        <Grid Grid.Row="4">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="0.72*"/>
-                <ColumnDefinition Width="12"/>
-                <ColumnDefinition Width="1.58*"/>
-            </Grid.ColumnDefinitions>
-
-            <Border Grid.Column="0" Style="{StaticResource CardStyle}">
+            <!-- Row 3: TRAINING PIPELINE Card -->
+            <Border Grid.Row="2" Style="{StaticResource CardStyle}" Padding="16,12" Margin="0,0,0,12">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="*"/>
-                    </Grid.RowDefinitions>
-                    <TextBlock Grid.Row="0" Text="TOOL BREAKDOWN" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,10"/>
-                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-                        <StackPanel x:Name="ModeBreakdownPanel"/>
-                    </ScrollViewer>
-                </Grid>
-            </Border>
-
-            <Border Grid.Column="2" Style="{StaticResource CardStyle}">
-                <Grid>
-                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
-                    <TextBlock Grid.Row="0" Text="RECENT COMPLETED TASKS" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8"/>
-                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-                        <StackPanel x:Name="RecentJobsPanel"/>
-                    </ScrollViewer>
+
+                    <Grid Grid.Row="0" Margin="0,0,0,8">
+                        <TextBlock Text="TRAINING PIPELINE" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="TrainPipelineBadge" Text="Idle" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                    </Grid>
+
+                    <UniformGrid Grid.Row="1" Columns="5" Margin="0,0,0,10">
+                        <Border x:Name="StageBadge1" Style="{StaticResource StageBadgeStyle}" Margin="0,0,4,0">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Ellipse x:Name="StageDot1" Width="6" Height="6" Fill="{StaticResource TextSecondary}" Margin="0,0,6,0"/>
+                                <TextBlock x:Name="StageText1" Text="1. Free VRAM" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                        </Border>
+                        <Border x:Name="StageBadge2" Style="{StaticResource StageBadgeStyle}" Margin="3,0,3,0">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Ellipse x:Name="StageDot2" Width="6" Height="6" Fill="{StaticResource TextSecondary}" Margin="0,0,6,0"/>
+                                <TextBlock x:Name="StageText2" Text="2. Dataset" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                        </Border>
+                        <Border x:Name="StageBadge3" Style="{StaticResource StageBadgeStyle}" Margin="3,0,3,0">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Ellipse x:Name="StageDot3" Width="6" Height="6" Fill="{StaticResource TextSecondary}" Margin="0,0,6,0"/>
+                                <TextBlock x:Name="StageText3" Text="3. LoRA Train" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                        </Border>
+                        <Border x:Name="StageBadge4" Style="{StaticResource StageBadgeStyle}" Margin="3,0,3,0">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Ellipse x:Name="StageDot4" Width="6" Height="6" Fill="{StaticResource TextSecondary}" Margin="0,0,6,0"/>
+                                <TextBlock x:Name="StageText4" Text="4. Merge GGUF" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                        </Border>
+                        <Border x:Name="StageBadge5" Style="{StaticResource StageBadgeStyle}" Margin="4,0,0,0">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Ellipse x:Name="StageDot5" Width="6" Height="6" Fill="{StaticResource TextSecondary}" Margin="0,0,6,0"/>
+                                <TextBlock x:Name="StageText5" Text="5. Eval &amp; Promote" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" TextTrimming="CharacterEllipsis"/>
+                            </StackPanel>
+                        </Border>
+                    </UniformGrid>
+
+                    <Border x:Name="TrainProgressTrack" Grid.Row="2" Height="8" CornerRadius="4" Background="{StaticResource BgCardAlt}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1" ClipToBounds="True" Margin="0,0,0,8" SizeChanged="TrainProgressTrack_SizeChanged">
+                        <Border x:Name="TrainProgressFill" Height="6" Width="0" CornerRadius="3" HorizontalAlignment="Left" VerticalAlignment="Center" Background="{StaticResource AccentBlue}"/>
+                    </Border>
+
+                    <DockPanel Grid.Row="3" VerticalAlignment="Center">
+                        <TextBox x:Name="TrainTimingText" Style="{StaticResource SelectableText}" DockPanel.Dock="Right" Text="Elapsed 0s • ETA —" FontFamily="Consolas" FontSize="11" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                        <TextBox x:Name="TrainStageDetailText" Style="{StaticResource SelectableText}" Text="Idle — click Train Now to start a LoRA training run." FontSize="12" Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"/>
+                    </DockPanel>
                 </Grid>
             </Border>
+
+            <!-- Row 4: Bottom Split (0.78* / 1.52*) -->
+            <Grid Grid.Row="3">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="0.78*"/>
+                    <ColumnDefinition Width="12"/>
+                    <ColumnDefinition Width="1.52*"/>
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0" Style="{StaticResource CardStyle}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <TextBlock Grid.Row="0" Text="RUN &amp; ADAPTER DETAILS" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" Margin="0,0,0,8"/>
+                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="RunDetailsPanel"/>
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
+
+                <Border Grid.Column="2" Style="{StaticResource CardStyle}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <Grid Grid.Row="0" Margin="0,0,0,8">
+                            <TextBlock Text="LIVE TRAINING LOG" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="TrainLogMetaText" Text="0 lines" FontFamily="Consolas" FontSize="10.5" Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        </Grid>
+                        <Border Grid.Row="1" Background="{StaticResource BgCanvas}" BorderBrush="{StaticResource BorderHairline}" BorderThickness="1" CornerRadius="6" Padding="8,6">
+                            <RichTextBox x:Name="TrainLogBox"
+                                         IsReadOnly="True"
+                                         BorderThickness="0"
+                                         Background="Transparent"
+                                         Foreground="{StaticResource TextPrimary}"
+                                         FontFamily="Consolas"
+                                         FontSize="11.5"
+                                         Padding="0"
+                                         VerticalScrollBarVisibility="Auto"
+                                         HorizontalScrollBarVisibility="Disabled"
+                                         SelectionBrush="#388BFD"
+                                         SelectionOpacity="0.45"
+                                         IsDocumentEnabled="False"/>
+                        </Border>
+                    </Grid>
+                </Border>
+            </Grid>
         </Grid>
     </Grid>
 </Window>

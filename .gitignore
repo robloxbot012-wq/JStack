@@ -1,10 +1,19 @@
-config.json
+# Runtime state, logs, caches, and secrets
 state/
 *.log
+*.jsonl
+!training-staging/gold.jsonl
+
+# Python caches & virtualenvs
+__pycache__/
+*.pyc
+.venv/
+
+# .NET build & publish outputs
 monitor/bin/
 monitor/obj/
 monitor/dist/
-graphify-out/
-.vs/
-.vscode/
-.unlazy/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db

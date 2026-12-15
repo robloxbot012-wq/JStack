@@ -1,12 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Globalization;
 using System.Linq;
 using System.Net.Http;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using LocalAideMonitor.Models;
 using LocalAideMonitor.Services;
@@ -20,10 +23,83 @@ public partial class MainWindow : Window
     private static readonly HttpClient _trainHttp = new() { Timeout = TimeSpan.FromSeconds(5) };
     private bool _trainRequestInFlight;
 
+    // View toggle & auto-switch state
+    private bool _isTrainingView;
+    private bool _wasTrainingActive;
+    private string _lastTrainingRunId = "";
+    private bool _userOverrodeToInference;
+    private double _lastProgressPct;
+    private string _lastProgressState = "idle";
+    private string _lastLogFingerprint = "";
+    private string _lastRunDetailsFingerprint = "";
+    private string _lastActiveTasksFingerprint = "";
+    private string _lastRecentJobsFingerprint = "";
+
+    private static void SetText(TextBox tb, string value)
+    {
+        if (!string.Equals(tb.Text, value, StringComparison.Ordinal))
+            tb.Text = value;
+    }
+
+    private TextBox CreateSelectableBox(
+        string text,
+        Brush foreground,
+        double fontSize,
+        FontFamily? fontFamily = null,
+        FontWeight? fontWeight = null,
+        HorizontalAlignment hAlign = HorizontalAlignment.Left,
+        TextWrapping wrap = TextWrapping.NoWrap,
+        Thickness? margin = null,
+        string? tooltip = null)
+    {
+        var tb = new TextBox
+        {
+            Style = (Style)FindResource("SelectableText"),
+            Text = text,
+            Foreground = foreground,
+            FontSize = fontSize,
+            HorizontalAlignment = hAlign,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextWrapping = wrap,
+            Margin = margin ?? new Thickness(0),
+            ToolTip = string.IsNullOrEmpty(tooltip) ? null : tooltip
+        };
+        if (fontFamily != null) tb.FontFamily = fontFamily;
+        if (fontWeight.HasValue) tb.FontWeight = fontWeight.Value;
+        return tb;
+    }
+
+    // Cached frozen brushes for zero-GC 1Hz updates
+    private static readonly Brush SegActiveBg = Freeze(new SolidColorBrush(Color.FromRgb(36, 45, 59)));
+    private static readonly Brush SegActiveBorder = Freeze(new SolidColorBrush(Color.FromRgb(56, 68, 87)));
+    private static readonly Brush StageDoneBg = Freeze(new SolidColorBrush(Color.FromRgb(20, 42, 28)));
+    private static readonly Brush StageActiveBlueBg = Freeze(new SolidColorBrush(Color.FromRgb(23, 37, 56)));
+    private static readonly Brush StageActivePurpleBg = Freeze(new SolidColorBrush(Color.FromRgb(37, 26, 56)));
+    private static readonly Brush StageFailedBg = Freeze(new SolidColorBrush(Color.FromRgb(54, 25, 29)));
+    private static readonly Brush StageStoppedBg = Freeze(new SolidColorBrush(Color.FromRgb(53, 42, 18)));
+    private static readonly Brush RowDividerBrush = Freeze(new SolidColorBrush(Color.FromRgb(31, 38, 49)));
+    private static readonly Brush TrainBarActiveBrush = CreateTrainBarGradient();
+
+    private static T Freeze<T>(T freezable) where T : Freezable
+    {
+        if (freezable.CanFreeze) freezable.Freeze();
+        return freezable;
+    }
+
+    private static Brush CreateTrainBarGradient()
+    {
+        var g = new LinearGradientBrush { StartPoint = new Point(0, 0.5), EndPoint = new Point(1, 0.5) };
+        g.GradientStops.Add(new GradientStop(Color.FromRgb(88, 166, 255), 0.0));
+        g.GradientStops.Add(new GradientStop(Color.FromRgb(188, 140, 255), 1.0));
+        g.Freeze();
+        return g;
+    }
+
     public MainWindow(StatsPoller poller)
     {
         InitializeComponent();
         _poller = poller;
+        ApplyViewMode();
         _poller.SnapshotUpdated += snap => Dispatcher.Invoke(() => RenderSnapshot(snap));
     }
 
@@ -43,6 +119,63 @@ public partial class MainWindow : Window
         await _poller.PollOnceAsync();
     }
 
+    private void InferenceViewButton_Click(object sender, RoutedEventArgs e)
+    {
+        _isTrainingView = false;
+        var tState = (_lastSnap.TrainingStatus?.State ?? "idle").Trim().ToLowerInvariant();
+        if (tState == "running" || tState == "evaluating")
+        {
+            _userOverrodeToInference = true;
+        }
+        ApplyViewMode();
+        DrawAllCharts(_lastSnap);
+    }
+
+    private void TrainingViewButton_Click(object sender, RoutedEventArgs e)
+    {
+        _isTrainingView = true;
+        _userOverrodeToInference = false;
+        ApplyViewMode();
+        RenderTrainingDashboard(_lastSnap);
+        DrawAllCharts(_lastSnap);
+    }
+
+    private void ApplyViewMode()
+    {
+        InferenceGrid.Visibility = _isTrainingView ? Visibility.Collapsed : Visibility.Visible;
+        TrainingGrid.Visibility = _isTrainingView ? Visibility.Visible : Visibility.Collapsed;
+
+        var textPrimary = (Brush)FindResource("TextPrimary");
+        var textSecondary = (Brush)FindResource("TextSecondary");
+
+        if (_isTrainingView)
+        {
+            TrainingViewButton.Background = SegActiveBg;
+            TrainingViewButton.BorderBrush = SegActiveBorder;
+            TrainingViewButton.Foreground = textPrimary;
+            InferenceViewButton.Background = Brushes.Transparent;
+            InferenceViewButton.BorderBrush = Brushes.Transparent;
+            InferenceViewButton.Foreground = textSecondary;
+        }
+        else
+        {
+            InferenceViewButton.Background = SegActiveBg;
+            InferenceViewButton.BorderBrush = SegActiveBorder;
+            InferenceViewButton.Foreground = textPrimary;
+            TrainingViewButton.Background = Brushes.Transparent;
+            TrainingViewButton.BorderBrush = Brushes.Transparent;
+            TrainingViewButton.Foreground = textSecondary;
+        }
+
+        var tState = (_lastSnap.TrainingStatus?.State ?? "idle").Trim().ToLowerInvariant();
+        bool isActive = tState == "running" || tState == "evaluating";
+        TrainingTabDot.Visibility = isActive ? Visibility.Visible : Visibility.Collapsed;
+        if (isActive)
+        {
+            TrainingTabDot.Fill = (Brush)FindResource(tState == "evaluating" ? "AccentPurple" : "AccentBlue");
+        }
+    }
+
     private async void TrainNowButton_Click(object sender, RoutedEventArgs e)
     {
         if (_trainRequestInFlight) return;
@@ -50,11 +183,17 @@ public partial class MainWindow : Window
         TrainNowButton.IsEnabled = false;
         try
         {
-            var state = (_lastSnap.TrainingStatus?.State ?? "idle").ToLowerInvariant();
+            var state = (_lastSnap.TrainingStatus?.State ?? "idle").Trim().ToLowerInvariant();
             bool isRunning = state == "running" || state == "evaluating";
             string endpoint = isRunning ? "/train/stop" : "/train/start";
+            if (!isRunning)
+            {
+                _userOverrodeToInference = false;
+            }
+
             var hosts = ResolveTargetHosts();
             string? lastError = null;
+            bool startedOk = false;
 
             foreach (var host in hosts)
             {
@@ -65,6 +204,7 @@ public partial class MainWindow : Window
                     if (resp.IsSuccessStatusCode || (int)resp.StatusCode == 409)
                     {
                         lastError = null;
+                        if (!isRunning && resp.IsSuccessStatusCode) startedOk = true;
                         break;
                     }
                     lastError = $"HTTP {(int)resp.StatusCode}";
@@ -78,6 +218,11 @@ public partial class MainWindow : Window
             if (lastError != null)
             {
                 TrainNowButton.ToolTip = $"Request failed: {lastError}";
+            }
+            else if (startedOk)
+            {
+                _isTrainingView = true;
+                ApplyViewMode();
             }
 
             await _poller.PollOnceAsync();
@@ -183,14 +328,30 @@ public partial class MainWindow : Window
         {
             "starting" => "Starting...",
             "init" => "Initializing",
-            "freeing_vram" => "Freeing VRAM",
-            "prepare_dataset" => "Preparing Data",
-            "train_lora" => "Training LoRA",
-            "export_adapter" => "Exporting GGUF",
-            "eval_and_promote" => "Evaluating",
+            "freeing_vram" or "free_vram" => "Freeing VRAM",
+            "prepare_dataset" or "dataset" => "Preparing Data",
+            "downloading_model" or "download_model" => "Downloading Base Model",
+            "train_lora" or "training" => "Training LoRA",
+            "export_adapter" or "merge_gguf" or "merge" => "Exporting GGUF",
+            "eval_and_promote" or "evaluating" => "Evaluating",
             "finalize" => "Finalizing",
             "" => state == "evaluating" ? "Evaluating" : "Training",
             _ => stage
+        };
+    }
+
+    private static int ResolveStageIndex(TrainingStatus ts)
+    {
+        if (ts.StageIndex >= 1 && ts.StageIndex <= 5) return ts.StageIndex;
+        var st = (ts.Stage ?? "").Trim().ToLowerInvariant();
+        return st switch
+        {
+            "starting" or "init" or "freeing_vram" or "free_vram" => 1,
+            "prepare_dataset" or "dataset" => 2,
+            "downloading_model" or "download_model" or "train_lora" or "training" => 3,
+            "export_adapter" or "merge_gguf" or "merge" or "export" => 4,
+            "eval_and_promote" or "evaluating" or "finalize" or "promote" => 5,
+            _ => 0
         };
     }
 
@@ -199,9 +360,47 @@ public partial class MainWindow : Window
         DrawAllCharts(_lastSnap);
     }
 
+    private void TrainProgressTrack_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        UpdateTrainingProgressBar(_lastProgressPct, _lastProgressState, animate: false);
+    }
+
     private void RenderSnapshot(StatsSnapshot s)
     {
         _lastSnap = s;
+
+        // Auto-switch view when training enters active state (respecting manual Inference override per run)
+        var ts = s.TrainingStatus ?? new TrainingStatus();
+        var tState = (ts.State ?? "idle").Trim().ToLowerInvariant();
+        bool isActive = tState == "running" || tState == "evaluating";
+        string runId = ts.StartedUtc ?? "";
+
+        if (isActive)
+        {
+            bool isNewRun = !string.IsNullOrEmpty(runId) && !string.Equals(runId, _lastTrainingRunId, StringComparison.Ordinal);
+            bool transitionedIntoActive = !_wasTrainingActive;
+
+            if (isNewRun)
+            {
+                _lastTrainingRunId = runId;
+                _userOverrodeToInference = false;
+            }
+
+            if ((transitionedIntoActive || isNewRun) && !_userOverrodeToInference)
+            {
+                _isTrainingView = true;
+            }
+        }
+        else
+        {
+            _userOverrodeToInference = false;
+            if (!string.IsNullOrEmpty(runId))
+            {
+                _lastTrainingRunId = runId;
+            }
+        }
+        _wasTrainingActive = isActive;
+        ApplyViewMode();
 
         // Status pill
         if (s.QuietHours)
@@ -228,56 +427,602 @@ public partial class MainWindow : Window
 
         string gpuName = s.Gpu.Available ? s.Gpu.Name : "GPU unavailable";
         string loadedStr = s.LoadedModels.Count > 0
-            ? string.Join(", ", s.LoadedModels.Select(m => $"{m.Name} ({m.SizeVramMb / 1024.0:0.1}GB)"))
+            ? string.Join(", ", s.LoadedModels.Select(m => $"{m.Name} ({m.SizeVramMb / 1024.0:0.0}GB)"))
             : "Idle in VRAM";
-        SubtitleText.Text = $"{s.Source}  •  {gpuName}  •  {loadedStr}";
+        SetText(SubtitleText, $"{s.Source}  •  {gpuName}  •  {loadedStr}");
 
-        // KPI cards
-        KpiTps.Text = $"{s.CurrentTps:0.0}";
+        // Inference KPI cards
+        SetText(KpiTps, $"{s.CurrentTps:0.0}");
         double lastJobTps = s.RecentJobs.FirstOrDefault(r => r.TokensPerSec > 0.1)?.TokensPerSec ?? 0;
-        KpiTpsSub.Text = $"Last {lastJobTps:0.0} • Avg {s.AvgTps:0.0} • Peak {s.PeakTps:0.0}";
-        KpiSlots.Text = $"{s.ActiveSlots} / {s.MaxSlots}";
-        KpiModelSub.Text = s.LoadedModels.FirstOrDefault()?.Name ?? "qwen4-35b-a3b:iq4xs";
-        KpiSaved.Text = FormatCount(s.TotalTokensSaved);
-        KpiSavedSub.Text = $"Today: {FormatCount(s.TodayTokensSaved)} • {s.TotalCalls} calls";
+        SetText(KpiTpsSub, $"Last {lastJobTps:0.0} • Avg {s.AvgTps:0.0} • Peak {s.PeakTps:0.0}");
+        SetText(KpiSlots, $"{s.ActiveSlots} / {s.MaxSlots}");
+        SetText(KpiModelSub, s.LoadedModels.FirstOrDefault()?.Name ?? "qwen4-35b-a3b:iq4xs");
+        SetText(KpiSaved, FormatCount(s.TotalTokensSaved));
+        SetText(KpiSavedSub, $"Today: {FormatCount(s.TodayTokensSaved)} • {s.TotalCalls} calls");
 
-        KpiGpu.Text = s.Gpu.Available ? $"{s.Gpu.UtilizationPct}%" : "—";
-        KpiTemp.Text = (s.Gpu.Available && s.Gpu.TempC > 0.1) ? $"{s.Gpu.TempC:0.0}°C" : "";
-        KpiGpuSub.Text = s.Gpu.Available
-            ? $"VRAM {s.Gpu.VramUsedMb / 1024.0:0.1}/{s.Gpu.VramTotalMb / 1024.0:0.1}GB • Cache {s.CacheHitRatePct:0.0}%"
-            : $"Cache hit: {s.CacheHitRatePct:0.0}%";
+        SetText(KpiGpu, s.Gpu.Available ? $"{s.Gpu.UtilizationPct}%" : "—");
+        SetText(KpiTemp, (s.Gpu.Available && s.Gpu.TempC > 0.1) ? $"{s.Gpu.TempC:0.0}°C" : "");
+        SetText(KpiGpuSub, s.Gpu.Available
+            ? $"VRAM {s.Gpu.VramUsedMb / 1024.0:0.0}/{s.Gpu.VramTotalMb / 1024.0:0.0}GB • Cache {s.CacheHitRatePct:0.0}%"
+            : $"Cache hit: {s.CacheHitRatePct:0.0}%");
 
-        TpsChartLabel.Text = $"Now {s.CurrentTps:0.1} • Peak {s.PeakTps:0.1} tok/s";
+        TpsChartLabel.Text = $"Now {s.CurrentTps:0.0} • Peak {s.PeakTps:0.0} tok/s";
         double vramPct = (s.Gpu.Available && s.Gpu.VramTotalMb > 0) ? (s.Gpu.VramUsedMb * 100.0 / s.Gpu.VramTotalMb) : 0;
         GpuChartLabel.Text = $"GPU {(s.Gpu.Available ? s.Gpu.UtilizationPct : 0)}% • VRAM {vramPct:0.0}%";
 
+        RenderTrainingControls(ts);
+        RenderTrainingDashboard(s);
         DrawAllCharts(s);
         RenderActiveTasks(s);
         RenderModeBreakdown(s.ModeBreakdown);
         RenderRecentJobs(s.RecentJobs);
-        RenderTrainingControls(s.TrainingStatus);
+    }
+
+    private void RenderTrainingDashboard(StatsSnapshot s)
+    {
+        var ts = s.TrainingStatus ?? new TrainingStatus();
+        var tState = (ts.State ?? "idle").Trim().ToLowerInvariant();
+        bool isActive = tState == "running" || tState == "evaluating";
+        var lossHist = ts.LossHistory ?? new List<double>();
+
+        // 1. TRAINING LOSS KPI
+        double? curLoss = ts.Loss ?? (lossHist.Count > 0 ? lossHist[^1] : null);
+        double? startLoss = ts.StartLoss ?? (lossHist.Count > 0 ? lossHist[0] : null);
+        double? bestLoss = ts.BestLoss ?? (lossHist.Count > 0 ? lossHist.Min() : null);
+
+        TrainKpiLoss.Text = curLoss.HasValue ? $"{curLoss.Value:0.000}" : "—";
+        TrainKpiLoss.Foreground = (Brush)FindResource(curLoss.HasValue ? "AccentPurple" : "TextSecondary");
+
+        if (curLoss.HasValue && startLoss.HasValue && startLoss.Value > 0.0001 && lossHist.Count >= 2)
+        {
+            double pctChange = (curLoss.Value - startLoss.Value) / startLoss.Value * 100.0;
+            if (pctChange <= -0.1)
+            {
+                TrainKpiLossDelta.Text = $"↓ {Math.Abs(pctChange):0.#}%";
+                TrainKpiLossDelta.Foreground = (Brush)FindResource("AccentGreen");
+            }
+            else if (pctChange >= 0.1)
+            {
+                TrainKpiLossDelta.Text = $"↑ {pctChange:0.#}%";
+                TrainKpiLossDelta.Foreground = (Brush)FindResource("AccentAmber");
+            }
+            else
+            {
+                TrainKpiLossDelta.Text = "";
+            }
+        }
+        else
+        {
+            TrainKpiLossDelta.Text = "";
+        }
+
+        string startLossStr = startLoss.HasValue ? $"{startLoss.Value:0.000}" : "—";
+        string bestLossStr = bestLoss.HasValue ? $"{bestLoss.Value:0.000}" : "—";
+        string evalLossStr = ts.EvalLoss.HasValue ? $"{ts.EvalLoss.Value:0.000}" : "—";
+        TrainKpiLossSub.Text = $"Start {startLossStr} → Best {bestLossStr} • Eval {evalLossStr}";
+
+        // 2. STEP / PROGRESS KPI
+        double pct = Math.Clamp(ts.ProgressPct, 0, 100);
+        if (pct <= 0.01 && ts.DownloadTotalGb > 0 && ts.Step == 0)
+        {
+            pct = Math.Clamp(ts.DownloadGb / ts.DownloadTotalGb * 100.0, 0, 100);
+        }
+        else if (pct <= 0.01 && ts.TotalSteps > 0 && ts.Step > 0)
+        {
+            pct = Math.Clamp(ts.Step * 100.0 / ts.TotalSteps, 0, 100);
+        }
+        else if (pct <= 0.01 && (tState == "promoted" || tState == "completed"))
+        {
+            pct = 100.0;
+        }
+
+        if (ts.DownloadTotalGb > 0 && ts.Step == 0)
+        {
+            TrainKpiStep.Text = $"{ts.DownloadGb:0.0} / {ts.DownloadTotalGb:0.0} GB";
+            TrainKpiStep.Foreground = (Brush)FindResource("AccentBlue");
+        }
+        else if (ts.TotalSteps > 0)
+        {
+            TrainKpiStep.Text = $"Step {ts.Step} / {ts.TotalSteps}";
+            TrainKpiStep.Foreground = (Brush)FindResource("AccentBlue");
+        }
+        else if (ts.Step > 0)
+        {
+            TrainKpiStep.Text = $"Step {ts.Step}";
+            TrainKpiStep.Foreground = (Brush)FindResource("AccentBlue");
+        }
+        else
+        {
+            TrainKpiStep.Text = "—";
+            TrainKpiStep.Foreground = (Brush)FindResource("TextSecondary");
+        }
+
+        string epochStr = ts.TotalEpochs > 0
+            ? $"{ts.Epoch:0.00}/{ts.TotalEpochs:0.#}"
+            : (ts.Epoch > 0 ? $"{ts.Epoch:0.00}" : "—");
+        string etaStr = FormatDuration(ts.EtaSec);
+        TrainKpiStepSub.Text = $"Epoch {epochStr} • {pct:0.#}% • ETA {etaStr}";
+
+        // 3. TRAIN SPEED & LR KPI
+        if (ts.TrainTokensPerSec > 0.05)
+        {
+            TrainKpiSpeed.Text = $"{ts.TrainTokensPerSec:0.0}";
+            TrainKpiSpeedUnit.Text = " tok/s";
+            TrainKpiSpeed.Foreground = (Brush)FindResource("AccentGreen");
+        }
+        else if (ts.SamplesPerSec > 0.001)
+        {
+            TrainKpiSpeed.Text = $"{ts.SamplesPerSec:0.00}";
+            TrainKpiSpeedUnit.Text = " it/s";
+            TrainKpiSpeed.Foreground = (Brush)FindResource("AccentGreen");
+        }
+        else
+        {
+            TrainKpiSpeed.Text = "—";
+            TrainKpiSpeedUnit.Text = "";
+            TrainKpiSpeed.Foreground = (Brush)FindResource("TextSecondary");
+        }
+
+        string lrStr = FormatLearningRate(ts.LearningRate);
+        string gradStr = ts.GradNorm.HasValue ? $"{ts.GradNorm.Value:0.00}" : "—";
+        TrainKpiSpeedSub.Text = $"LR {lrStr} • Grad {gradStr}";
+
+        // 4. SERVERPC GPU KPI (KEPT!)
+        double vramPct = (s.Gpu.Available && s.Gpu.VramTotalMb > 0) ? (s.Gpu.VramUsedMb * 100.0 / s.Gpu.VramTotalMb) : 0;
+        TrainKpiGpu.Text = s.Gpu.Available ? $"{s.Gpu.UtilizationPct}%" : "—";
+        TrainKpiTemp.Text = (s.Gpu.Available && s.Gpu.TempC > 0.1) ? $"{s.Gpu.TempC:0.0}°C" : "";
+        TrainKpiGpuSub.Text = s.Gpu.Available
+            ? $"VRAM {s.Gpu.VramUsedMb / 1024.0:0.0}/{s.Gpu.VramTotalMb / 1024.0:0.0}GB • {vramPct:0.0}%"
+            : "GPU telemetry unavailable";
+
+        // Chart headers
+        string nowLossStr = curLoss.HasValue ? $"{curLoss.Value:0.000}" : "—";
+        TrainLossChartLabel.Text = $"Now {nowLossStr} • Best {bestLossStr}";
+        TrainGpuChartLabel.Text = $"GPU {(s.Gpu.Available ? s.Gpu.UtilizationPct : 0)}% • VRAM {vramPct:0.0}%";
+
+        // Row 3: TRAINING PIPELINE Card
+        int stageTotal = ts.StageTotal > 0 ? ts.StageTotal : 5;
+        int stageIdx = ResolveStageIndex(ts);
+
+        if (tState == "running")
+        {
+            TrainPipelineBadge.Text = $"Stage {Math.Max(1, stageIdx)} / {stageTotal} • RUNNING";
+            TrainPipelineBadge.Foreground = (Brush)FindResource("AccentBlue");
+        }
+        else if (tState == "evaluating")
+        {
+            TrainPipelineBadge.Text = $"Stage {Math.Max(1, stageIdx)} / {stageTotal} • EVALUATING";
+            TrainPipelineBadge.Foreground = (Brush)FindResource("AccentPurple");
+        }
+        else if (tState == "promoted")
+        {
+            TrainPipelineBadge.Text = "PROMOTED • 100%";
+            TrainPipelineBadge.Foreground = (Brush)FindResource("AccentGreen");
+        }
+        else if (tState == "completed")
+        {
+            TrainPipelineBadge.Text = "COMPLETED • 100%";
+            TrainPipelineBadge.Foreground = (Brush)FindResource("AccentGreen");
+        }
+        else if (tState == "failed")
+        {
+            TrainPipelineBadge.Text = stageIdx > 0 ? $"FAILED AT STAGE {stageIdx} / {stageTotal}" : "FAILED";
+            TrainPipelineBadge.Foreground = (Brush)FindResource("AccentRed");
+        }
+        else if (tState == "stopped")
+        {
+            TrainPipelineBadge.Text = stageIdx > 0 ? $"STOPPED AT STAGE {stageIdx} / {stageTotal}" : "STOPPED";
+            TrainPipelineBadge.Foreground = (Brush)FindResource("AccentAmber");
+        }
+        else
+        {
+            TrainPipelineBadge.Text = "Idle";
+            TrainPipelineBadge.Foreground = (Brush)FindResource("TextSecondary");
+        }
+
+        UpdateStageBadges(stageIdx, tState);
+        UpdateTrainingProgressBar(pct, tState, animate: _isTrainingView);
+
+        string detailText = !string.IsNullOrWhiteSpace(ts.StageDetail)
+            ? ts.StageDetail
+            : (isActive
+                ? FormatTrainingStage(ts.Stage ?? "", tState)
+                : (!string.IsNullOrWhiteSpace(ts.LastResult)
+                    ? ts.LastResult
+                    : "Idle — click Train Now to start a LoRA training run."));
+        TrainStageDetailText.Text = detailText;
+        TrainStageDetailText.ToolTip = detailText;
+
+        int elapsedSec = ts.ElapsedSec;
+        if (isActive && elapsedSec <= 0 && !string.IsNullOrWhiteSpace(ts.StartedUtc) &&
+            DateTimeOffset.TryParse(ts.StartedUtc, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var startedDto))
+        {
+            elapsedSec = Math.Max(0, (int)(DateTimeOffset.UtcNow - startedDto).TotalSeconds);
+        }
+        string elapsedStr = elapsedSec > 0 ? FormatDuration(elapsedSec) : "0s";
+        TrainTimingText.Text = $"Elapsed {elapsedStr} • ETA {etaStr} • {pct:0.#}%";
+
+        // Row 4: Bottom Split
+        RenderRunDetails(ts, tState);
+        RenderTrainingLogs(ts);
+    }
+
+    private void UpdateStageBadges(int stageIdx, string tState)
+    {
+        var badges = new[] { StageBadge1, StageBadge2, StageBadge3, StageBadge4, StageBadge5 };
+        var dots = new[] { StageDot1, StageDot2, StageDot3, StageDot4, StageDot5 };
+        var texts = new[] { StageText1, StageText2, StageText3, StageText4, StageText5 };
+
+        var bgPending = (Brush)FindResource("BgCardAlt");
+        var borderPending = (Brush)FindResource("BorderHairline");
+        var textPending = (Brush)FindResource("TextSecondary");
+        var accentGreen = (Brush)FindResource("AccentGreen");
+        var accentBlue = (Brush)FindResource("AccentBlue");
+        var accentPurple = (Brush)FindResource("AccentPurple");
+        var accentRed = (Brush)FindResource("AccentRed");
+        var accentAmber = (Brush)FindResource("AccentAmber");
+
+        for (int i = 0; i < 5; i++)
+        {
+            int num = i + 1;
+            Brush bg = bgPending;
+            Brush border = borderPending;
+            Brush fg = textPending;
+
+            if (tState == "promoted" || tState == "completed")
+            {
+                bool done = stageIdx <= 0 || num <= stageIdx || stageIdx >= 5;
+                if (done)
+                {
+                    bg = StageDoneBg;
+                    border = accentGreen;
+                    fg = accentGreen;
+                }
+            }
+            else if (tState == "running" || tState == "evaluating")
+            {
+                int activeNum = Math.Max(1, stageIdx);
+                if (num < activeNum)
+                {
+                    bg = StageDoneBg;
+                    border = accentGreen;
+                    fg = accentGreen;
+                }
+                else if (num == activeNum)
+                {
+                    bool usePurple = tState == "evaluating" || activeNum == 5;
+                    bg = usePurple ? StageActivePurpleBg : StageActiveBlueBg;
+                    border = usePurple ? accentPurple : accentBlue;
+                    fg = usePurple ? accentPurple : accentBlue;
+                }
+            }
+            else if (tState == "failed")
+            {
+                int failNum = Math.Max(1, stageIdx);
+                if (num < failNum)
+                {
+                    bg = StageDoneBg;
+                    border = accentGreen;
+                    fg = accentGreen;
+                }
+                else if (num == failNum)
+                {
+                    bg = StageFailedBg;
+                    border = accentRed;
+                    fg = accentRed;
+                }
+            }
+            else if (tState == "stopped" && stageIdx > 0)
+            {
+                if (num < stageIdx)
+                {
+                    bg = StageDoneBg;
+                    border = accentGreen;
+                    fg = accentGreen;
+                }
+                else if (num == stageIdx)
+                {
+                    bg = StageStoppedBg;
+                    border = accentAmber;
+                    fg = accentAmber;
+                }
+            }
+
+            badges[i].Background = bg;
+            badges[i].BorderBrush = border;
+            dots[i].Fill = fg;
+            texts[i].Foreground = fg;
+        }
+    }
+
+    private void UpdateTrainingProgressBar(double pct, string tState, bool animate)
+    {
+        _lastProgressPct = Math.Clamp(pct, 0, 100);
+        _lastProgressState = tState;
+
+        TrainProgressFill.Background = tState switch
+        {
+            "promoted" or "completed" => (Brush)FindResource("AccentGreen"),
+            "failed" => (Brush)FindResource("AccentRed"),
+            "stopped" => (Brush)FindResource("AccentAmber"),
+            "running" or "evaluating" => TrainBarActiveBrush,
+            _ => (Brush)FindResource("BorderHairline")
+        };
+
+        double innerW = Math.Max(0, TrainProgressTrack.ActualWidth - 2);
+        double targetW = innerW * (_lastProgressPct / 100.0);
+        if (_lastProgressPct > 0.1 && targetW < 6 && innerW >= 6) targetW = 6;
+
+        if (animate && innerW > 0 && Math.Abs(TrainProgressFill.Width - targetW) > 1.0)
+        {
+            var anim = new DoubleAnimation
+            {
+                To = targetW,
+                Duration = TimeSpan.FromMilliseconds(180),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            };
+            TrainProgressFill.BeginAnimation(WidthProperty, anim);
+        }
+        else
+        {
+            TrainProgressFill.BeginAnimation(WidthProperty, null);
+            TrainProgressFill.Width = targetW;
+        }
+    }
+
+    private void RenderRunDetails(TrainingStatus ts, string tState)
+    {
+        string baseModel = string.IsNullOrWhiteSpace(ts.BaseModelLabel) ? "—" : ts.BaseModelLabel;
+        string loraCfg = string.IsNullOrWhiteSpace(ts.LoraConfigSummary) ? "—" : ts.LoraConfigSummary;
+        string datasetStr = (ts.DatasetRows > 0 || ts.HoldoutRows > 0)
+            ? $"{ts.DatasetRows:N0} train / {ts.HoldoutRows:N0} holdout"
+            : "—";
+        string candidateVer = string.IsNullOrWhiteSpace(ts.AdapterVersion) ? "—" : ts.AdapterVersion;
+        string activeVer = string.IsNullOrWhiteSpace(ts.ActiveVersion) ? "base" : ts.ActiveVersion;
+        string baseScoreStr = ts.BaselineScore.HasValue ? $"{ts.BaselineScore.Value:0.##}" : "—";
+        string lastScoreStr = ts.LastScore.HasValue ? $"{ts.LastScore.Value:0.##}" : "—";
+        string lastResult = string.IsNullOrWhiteSpace(ts.LastResult) ? "—" : ts.LastResult.Replace("\r", " ").Replace("\n", " ");
+
+        string fp = $"{tState}|{baseModel}|{loraCfg}|{datasetStr}|{candidateVer}|{activeVer}|{baseScoreStr}|{lastScoreStr}|{lastResult}";
+        if (fp == _lastRunDetailsFingerprint && RunDetailsPanel.Children.Count > 0) return;
+        _lastRunDetailsFingerprint = fp;
+
+        RunDetailsPanel.Children.Clear();
+
+        var textPrimary = (Brush)FindResource("TextPrimary");
+        var textSecondary = (Brush)FindResource("TextSecondary");
+        var accentBlue = (Brush)FindResource("AccentBlue");
+        var accentPurple = (Brush)FindResource("AccentPurple");
+        var accentGreen = (Brush)FindResource("AccentGreen");
+        var accentAmber = (Brush)FindResource("AccentAmber");
+        var accentRed = (Brush)FindResource("AccentRed");
+
+        string scoreDisplay;
+        Brush scoreBrush;
+        if (ts.BaselineScore.HasValue && ts.LastScore.HasValue)
+        {
+            double delta = ts.LastScore.Value - ts.BaselineScore.Value;
+            string sign = delta >= 0 ? "+" : "";
+            scoreDisplay = $"{baseScoreStr} → {lastScoreStr} ({sign}{delta:0.##})";
+            scoreBrush = delta > 0.001 ? accentGreen : (delta < -0.001 ? accentAmber : textPrimary);
+        }
+        else if (ts.BaselineScore.HasValue || ts.LastScore.HasValue)
+        {
+            scoreDisplay = $"{baseScoreStr} → {lastScoreStr}";
+            scoreBrush = textPrimary;
+        }
+        else
+        {
+            scoreDisplay = "— → —";
+            scoreBrush = textSecondary;
+        }
+
+        Brush resultBrush = tState switch
+        {
+            "promoted" or "completed" => accentGreen,
+            "failed" => accentRed,
+            "stopped" => accentAmber,
+            _ => lastResult == "—" ? textSecondary : textPrimary
+        };
+
+        AddDetailRow("Base Model", baseModel, baseModel == "—" ? textSecondary : textPrimary, showDivider: true);
+        AddDetailRow("LoRA Config", loraCfg, loraCfg == "—" ? textSecondary : textPrimary, showDivider: true);
+        AddDetailRow("Dataset", datasetStr, datasetStr == "—" ? textSecondary : textPrimary, showDivider: true);
+        AddDetailRow("Candidate Version", candidateVer, candidateVer == "—" ? textSecondary : accentPurple, showDivider: true);
+        AddDetailRow("Active Live Model", activeVer, activeVer == "base" ? accentBlue : accentGreen, showDivider: true);
+        AddDetailRow("Probe Score", scoreDisplay, scoreBrush, showDivider: true);
+        AddDetailRow("Last Result", lastResult, resultBrush, showDivider: false);
+    }
+
+    private void AddDetailRow(string label, string value, Brush valueBrush, bool showDivider)
+    {
+        var rowGrid = new Grid();
+        rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var keyTb = CreateSelectableBox(
+            label,
+            (Brush)FindResource("TextSecondary"),
+            11.5,
+            margin: new Thickness(0, 0, 10, 0));
+        Grid.SetColumn(keyTb, 0);
+
+        var valTb = CreateSelectableBox(
+            value,
+            valueBrush,
+            11.5,
+            fontFamily: new FontFamily("Consolas"),
+            hAlign: HorizontalAlignment.Right,
+            tooltip: value);
+        Grid.SetColumn(valTb, 1);
+
+        rowGrid.Children.Add(keyTb);
+        rowGrid.Children.Add(valTb);
+
+        var container = new Border
+        {
+            BorderBrush = showDivider ? RowDividerBrush : Brushes.Transparent,
+            BorderThickness = showDivider ? new Thickness(0, 0, 0, 1) : new Thickness(0),
+            Padding = new Thickness(0, 5, 0, 5),
+            Child = rowGrid
+        };
+        RunDetailsPanel.Children.Add(container);
+    }
+
+    private void RenderTrainingLogs(TrainingStatus ts)
+    {
+        var lines = ts.LogTail ?? new List<string>();
+        string updatedHint = "";
+        if (!string.IsNullOrWhiteSpace(ts.UpdatedUtc) &&
+            DateTimeOffset.TryParse(ts.UpdatedUtc, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var dto))
+        {
+            updatedHint = $" • {dto.ToLocalTime():HH:mm:ss}";
+        }
+        TrainLogMetaText.Text = $"{lines.Count} line{(lines.Count == 1 ? "" : "s")}{updatedHint}";
+
+        string fingerprint = string.Join("\n", lines);
+        if (fingerprint == _lastLogFingerprint && TrainLogBox.Document.Blocks.Count > 0)
+        {
+            return;
+        }
+        _lastLogFingerprint = fingerprint;
+
+        bool stickToBottom = TrainLogBox.ExtentHeight <= TrainLogBox.ViewportHeight + 1
+            || (TrainLogBox.ExtentHeight - TrainLogBox.ViewportHeight - TrainLogBox.VerticalOffset) < 28;
+
+        var doc = new FlowDocument
+        {
+            PagePadding = new Thickness(2),
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 11.5
+        };
+
+        if (lines.Count == 0)
+        {
+            var emptyP = new Paragraph(new Run("No training logs yet. Start a run to stream live output.")
+            {
+                Foreground = (Brush)FindResource("TextSecondary")
+            })
+            {
+                Margin = new Thickness(0)
+            };
+            doc.Blocks.Add(emptyP);
+            TrainLogBox.Document = doc;
+            return;
+        }
+
+        var textPrimary = (Brush)FindResource("TextPrimary");
+        var accentRed = (Brush)FindResource("AccentRed");
+        var accentBlue = (Brush)FindResource("AccentBlue");
+        var accentGreen = (Brush)FindResource("AccentGreen");
+
+        foreach (var rawLine in lines)
+        {
+            var line = rawLine ?? "";
+            Brush lineBrush = ClassifyLogLineBrush(line, accentRed, accentGreen, accentBlue, textPrimary);
+            var para = new Paragraph(new Run(line) { Foreground = lineBrush })
+            {
+                Margin = new Thickness(0, 0, 0, 2),
+                LineHeight = 16
+            };
+            doc.Blocks.Add(para);
+        }
+
+        TrainLogBox.Document = doc;
+        if (stickToBottom)
+        {
+            TrainLogBox.ScrollToEnd();
+        }
+    }
+
+    private static Brush ClassifyLogLineBrush(string line, Brush red, Brush green, Brush blue, Brush fallback)
+    {
+        if (line.Contains("ERROR", StringComparison.Ordinal)
+            || line.Contains("FAIL", StringComparison.Ordinal)
+            || line.Contains("Traceback", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("error:", StringComparison.OrdinalIgnoreCase))
+        {
+            return red;
+        }
+
+        if (line.Contains("loss=", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("Promoted", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("Saved", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("completed", StringComparison.OrdinalIgnoreCase))
+        {
+            return green;
+        }
+
+        if (line.Contains("[prepare_dataset]", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("[train_lora]", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("[export_adapter]", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("[eval_and_promote]", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("Stage", StringComparison.OrdinalIgnoreCase))
+        {
+            return blue;
+        }
+
+        return fallback;
     }
 
     private void DrawAllCharts(StatsSnapshot s)
     {
-        double tpsMax = Math.Max(20, (s.TpsHistory.Count > 0 ? s.TpsHistory.Max() : 0) * 1.18);
-        DrawHighFidelityChart(
-            TpsCanvas,
-            s.TpsHistory,
-            null,
-            tpsMax,
-            Color.FromRgb(63, 185, 80),
-            Color.FromRgb(88, 166, 255),
-            "t/s");
+        if (InferenceGrid.Visibility == Visibility.Visible)
+        {
+            double tpsMax = Math.Max(20, (s.TpsHistory.Count > 0 ? s.TpsHistory.Max() : 0) * 1.18);
+            DrawHighFidelityChart(
+                TpsCanvas,
+                s.TpsHistory,
+                null,
+                tpsMax,
+                Color.FromRgb(63, 185, 80),
+                Color.FromRgb(88, 166, 255),
+                "t/s");
 
-        DrawHighFidelityChart(
-            GpuCanvas,
-            s.GpuHistory,
-            s.VramHistory,
-            100.0,
-            Color.FromRgb(88, 166, 255),
-            Color.FromRgb(188, 140, 255),
-            "%");
+            DrawHighFidelityChart(
+                GpuCanvas,
+                s.GpuHistory,
+                s.VramHistory,
+                100.0,
+                Color.FromRgb(88, 166, 255),
+                Color.FromRgb(188, 140, 255),
+                "%");
+        }
+
+        if (TrainingGrid.Visibility == Visibility.Visible)
+        {
+            var ts = s.TrainingStatus ?? new TrainingStatus();
+            var lossHist = ts.LossHistory ?? new List<double>();
+            List<double> plotLoss = lossHist.Count == 1
+                ? new List<double> { lossHist[0], lossHist[0] }
+                : lossHist;
+            double lossMax = plotLoss.Count > 0 ? Math.Max(0.2, plotLoss.Max() * 1.15) : 2.5;
+
+            (double frac, string text)[] lossXTicks = ts.Step > 0
+                ? new[] { (0.0, "step 1"), (0.5, $"step {Math.Max(1, ts.Step / 2)}"), (1.0, $"step {ts.Step}") }
+                : new[] { (0.0, "start"), (0.5, "mid"), (1.0, "now") };
+
+            DrawHighFidelityChart(
+                TrainLossCanvas,
+                plotLoss,
+                null,
+                lossMax,
+                Color.FromRgb(188, 140, 255),
+                Color.FromRgb(88, 166, 255),
+                "loss",
+                fitToWidth: true,
+                customXTicks: lossXTicks,
+                emptyMessage: "Waiting for training loss steps...");
+
+            DrawHighFidelityChart(
+                TrainGpuCanvas,
+                s.GpuHistory,
+                s.VramHistory,
+                100.0,
+                Color.FromRgb(88, 166, 255),
+                Color.FromRgb(188, 140, 255),
+                "%");
+        }
     }
 
     private void DrawHighFidelityChart(
@@ -287,7 +1032,10 @@ public partial class MainWindow : Window
         double yMax,
         Color primaryColor,
         Color secondaryColor,
-        string unit)
+        string unit,
+        bool fitToWidth = false,
+        (double frac, string text)[]? customXTicks = null,
+        string? emptyMessage = null)
     {
         canvas.Children.Clear();
         double totalW = canvas.ActualWidth;
@@ -317,9 +1065,15 @@ public partial class MainWindow : Window
                 StrokeDashArray = f == 0 ? null : new DoubleCollection { 3, 4 }
             });
             double val = yMax * f;
+            string yLabel = unit switch
+            {
+                "%" => $"{val:0}%",
+                "loss" => yMax >= 10 ? $"{val:0.0}" : $"{val:0.00}",
+                _ => $"{val:0}"
+            };
             var lbl = new TextBlock
             {
-                Text = unit == "%" ? $"{val:0}%" : $"{val:0}",
+                Text = yLabel,
                 FontFamily = new FontFamily("Consolas"),
                 FontSize = 9.5,
                 Foreground = labelBrush,
@@ -331,8 +1085,8 @@ public partial class MainWindow : Window
             canvas.Children.Add(lbl);
         }
 
-        // Vertical time gridlines & X-axis labels (-2m, -1m, now)
-        (double frac, string text)[] xTicks = { (0.0, "-2m"), (0.5, "-1m"), (1.0, "now") };
+        // Vertical gridlines & X-axis labels
+        var xTicks = customXTicks ?? new[] { (0.0, "-2m"), (0.5, "-1m"), (1.0, "now") };
         foreach (var (frac, text) in xTicks)
         {
             double x = padL + plotW * frac;
@@ -352,7 +1106,22 @@ public partial class MainWindow : Window
                 FontSize = 9.5,
                 Foreground = labelBrush
             };
-            Canvas.SetLeft(xl, frac == 1.0 ? x - 20 : (frac == 0.0 ? x : x - 12));
+            if (frac >= 0.99)
+            {
+                xl.Width = 64;
+                xl.TextAlignment = TextAlignment.Right;
+                Canvas.SetLeft(xl, x - 64);
+            }
+            else if (frac <= 0.01)
+            {
+                Canvas.SetLeft(xl, x);
+            }
+            else
+            {
+                xl.Width = 64;
+                xl.TextAlignment = TextAlignment.Center;
+                Canvas.SetLeft(xl, x - 32);
+            }
             Canvas.SetTop(xl, padT + plotH + 3);
             canvas.Children.Add(xl);
         }
@@ -360,7 +1129,7 @@ public partial class MainWindow : Window
         // Secondary overlay curve (e.g. VRAM %)
         if (secondary != null && secondary.Count >= 2)
         {
-            var secPts = MapPoints(secondary, padL, padT, plotW, plotH, yMax);
+            var secPts = MapPoints(secondary, padL, padT, plotW, plotH, yMax, fitToWidth);
             var secGeo = BuildSmoothPath(secPts, false, 0);
             canvas.Children.Add(new Path
             {
@@ -373,9 +1142,12 @@ public partial class MainWindow : Window
 
         if (primary == null || primary.Count < 2)
         {
+            string msg = emptyMessage ?? (primary == null || primary.Count == 0
+                ? "Waiting for real samples..."
+                : $"Collecting real samples ({primary.Count}s)...");
             var waitLbl = new TextBlock
             {
-                Text = primary == null || primary.Count == 0 ? "Waiting for real samples..." : $"Collecting real samples ({primary.Count}s)...",
+                Text = msg,
                 Foreground = labelBrush,
                 FontSize = 11
             };
@@ -385,7 +1157,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var pts = MapPoints(primary, padL, padT, plotW, plotH, yMax);
+        var pts = MapPoints(primary, padL, padT, plotW, plotH, yMax, fitToWidth);
 
         // Smooth area fill
         var areaGeo = BuildSmoothPath(pts, true, padT + plotH);
@@ -428,10 +1200,25 @@ public partial class MainWindow : Window
         canvas.Children.Add(dot);
     }
 
-    private static List<Point> MapPoints(List<double> values, double padL, double padT, double plotW, double plotH, double yMax)
+    private static List<Point> MapPoints(List<double> values, double padL, double padT, double plotW, double plotH, double yMax, bool fitToWidth = false)
     {
-        const int windowSize = 120;
         var pts = new List<Point>(values.Count);
+        if (values.Count == 0) return pts;
+
+        if (fitToWidth)
+        {
+            double denom = Math.Max(1, values.Count - 1);
+            for (int i = 0; i < values.Count; i++)
+            {
+                double x = padL + i * (plotW / denom);
+                double clamped = Math.Max(0, Math.Min(yMax, values[i]));
+                double y = padT + plotH - (clamped / yMax) * plotH;
+                pts.Add(new Point(x, y));
+            }
+            return pts;
+        }
+
+        const int windowSize = 120;
         int offset = Math.Max(0, windowSize - values.Count);
         for (int i = 0; i < values.Count; i++)
         {
@@ -503,23 +1290,26 @@ public partial class MainWindow : Window
             CurrentTasksBadge.Foreground = (Brush)FindResource("TextSecondary");
         }
 
+        string activeFp = $"{trainState}|{ts?.Stage}|{ts?.ElapsedSec}|{untrackedGpuBusy}|{s.Gpu.UtilizationPct}|" +
+            string.Join(";", jobs.Select(j => $"{j.JobId}:{j.LiveTps:0.0}:{j.ElapsedSec}:{j.Summary}"));
+        if (activeFp == _lastActiveTasksFingerprint && ActiveTasksPanel.Children.Count > 0) return;
+        _lastActiveTasksFingerprint = activeFp;
+
         ActiveTasksPanel.Children.Clear();
         if (taskCount == 0 && !untrackedGpuBusy)
         {
-            ActiveTasksPanel.Children.Add(new TextBlock
-            {
-                Text = "All 3 local worker slots are idle.",
-                Foreground = (Brush)FindResource("TextSecondary"),
-                FontSize = 12,
-                Margin = new Thickness(0, 6, 0, 0)
-            });
+            ActiveTasksPanel.Children.Add(CreateSelectableBox(
+                "All 3 local worker slots are idle.",
+                (Brush)FindResource("TextSecondary"),
+                12,
+                margin: new Thickness(0, 6, 0, 0)));
             return;
         }
 
         if (isTraining && ts != null)
         {
-            int elapsed = 0;
-            if (DateTimeOffset.TryParse(ts.StartedUtc, out var dto))
+            int elapsed = ts.ElapsedSec;
+            if (elapsed <= 0 && DateTimeOffset.TryParse(ts.StartedUtc, out var dto))
                 elapsed = Math.Max(0, (int)(DateTimeOffset.UtcNow - dto).TotalSeconds);
             string stageText = FormatTrainingStage(ts.Stage ?? "", trainState);
 
@@ -533,25 +1323,20 @@ public partial class MainWindow : Window
                 Margin = new Thickness(0, 0, 0, 5)
             };
             var tTop = new DockPanel();
-            var tRight = new TextBlock
-            {
-                Text = $"GPU {s.Gpu.UtilizationPct}% • {elapsed}s",
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 11,
-                Foreground = (Brush)FindResource("AccentBlue"),
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
-                Margin = new Thickness(10, 0, 0, 0)
-            };
+            var tRight = CreateSelectableBox(
+                $"GPU {s.Gpu.UtilizationPct}% • {FormatDuration(elapsed)}",
+                (Brush)FindResource("AccentBlue"),
+                11,
+                fontFamily: new FontFamily("Consolas"),
+                hAlign: HorizontalAlignment.Right,
+                margin: new Thickness(10, 0, 0, 0));
             DockPanel.SetDock(tRight, Dock.Right);
             tTop.Children.Add(tRight);
-            tTop.Children.Add(new TextBlock
-            {
-                Text = $"TRAINING • Qwen4 LoRA  —  {stageText}",
-                FontSize = 12,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = (Brush)FindResource("AccentBlue"),
-                TextTrimming = TextTrimming.CharacterEllipsis
-            });
+            tTop.Children.Add(CreateSelectableBox(
+                $"TRAINING • Qwen4 LoRA  —  {stageText}",
+                (Brush)FindResource("AccentBlue"),
+                12,
+                fontWeight: FontWeights.SemiBold));
             tCard.Child = tTop;
             ActiveTasksPanel.Children.Add(tCard);
         }
@@ -568,15 +1353,13 @@ public partial class MainWindow : Window
                 Margin = new Thickness(0, 0, 0, 5)
             };
             var top = new DockPanel();
-            var right = new TextBlock
-            {
-                Text = j.LiveTps > 0.1 ? $"{j.LiveTps:0.1} t/s • {j.ElapsedSec}s" : $"prefill • {j.ElapsedSec}s",
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 11,
-                Foreground = j.LiveTps > 0.1 ? (Brush)FindResource("AccentGreen") : (Brush)FindResource("AccentBlue"),
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
-                Margin = new Thickness(10, 0, 0, 0)
-            };
+            var right = CreateSelectableBox(
+                j.LiveTps > 0.1 ? $"{j.LiveTps:0.0} t/s • {j.ElapsedSec}s" : $"prefill • {j.ElapsedSec}s",
+                j.LiveTps > 0.1 ? (Brush)FindResource("AccentGreen") : (Brush)FindResource("AccentBlue"),
+                11,
+                fontFamily: new FontFamily("Consolas"),
+                hAlign: HorizontalAlignment.Right,
+                margin: new Thickness(10, 0, 0, 0));
             DockPanel.SetDock(right, Dock.Right);
             top.Children.Add(right);
 
@@ -584,13 +1367,11 @@ public partial class MainWindow : Window
             string labelText = isLocalAgent
                 ? $"Slot {j.Slot} • LOCAL AGENT • {j.Summary}"
                 : $"Slot {j.Slot} • {j.Mode.ToUpperInvariant()} • {j.SourceHost}  —  {j.Summary}";
-            top.Children.Add(new TextBlock
-            {
-                Text = labelText,
-                FontSize = 12,
-                Foreground = isLocalAgent ? (Brush)FindResource("AccentGreen") : (Brush)FindResource("TextPrimary"),
-                TextTrimming = TextTrimming.CharacterEllipsis
-            });
+            top.Children.Add(CreateSelectableBox(
+                labelText,
+                isLocalAgent ? (Brush)FindResource("AccentGreen") : (Brush)FindResource("TextPrimary"),
+                12,
+                tooltip: labelText));
             card.Child = top;
             ActiveTasksPanel.Children.Add(card);
         }
@@ -608,24 +1389,19 @@ public partial class MainWindow : Window
                 Margin = new Thickness(0, 0, 0, 5)
             };
             var gTop = new DockPanel();
-            var gRight = new TextBlock
-            {
-                Text = $"GPU {s.Gpu.UtilizationPct}% • {s.Gpu.VramUsedMb / 1024.0:0.1}GB VRAM",
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 11,
-                Foreground = (Brush)FindResource("AccentAmber"),
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
-                Margin = new Thickness(10, 0, 0, 0)
-            };
+            var gRight = CreateSelectableBox(
+                $"GPU {s.Gpu.UtilizationPct}% • {s.Gpu.VramUsedMb / 1024.0:0.0}GB VRAM",
+                (Brush)FindResource("AccentAmber"),
+                11,
+                fontFamily: new FontFamily("Consolas"),
+                hAlign: HorizontalAlignment.Right,
+                margin: new Thickness(10, 0, 0, 0));
             DockPanel.SetDock(gRight, Dock.Right);
             gTop.Children.Add(gRight);
-            gTop.Children.Add(new TextBlock
-            {
-                Text = $"GPU ACTIVE • {modelHint}  —  Direct / untracked GPU workload running",
-                FontSize = 12,
-                Foreground = (Brush)FindResource("AccentAmber"),
-                TextTrimming = TextTrimming.CharacterEllipsis
-            });
+            gTop.Children.Add(CreateSelectableBox(
+                $"GPU ACTIVE • {modelHint}  —  Direct / untracked GPU workload running",
+                (Brush)FindResource("AccentAmber"),
+                12));
             gCard.Child = gTop;
             ActiveTasksPanel.Children.Add(gCard);
         }
@@ -656,7 +1432,7 @@ public partial class MainWindow : Window
                 FontFamily = new FontFamily("Consolas"),
                 FontSize = 11,
                 Foreground = (Brush)FindResource("TextSecondary"),
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Right
+                HorizontalAlignment = HorizontalAlignment.Right
             };
             DockPanel.SetDock(right, Dock.Right);
             header.Children.Add(right);
@@ -668,7 +1444,7 @@ public partial class MainWindow : Window
                 Background = (Brush)FindResource("AccentBlue"),
                 Height = 6,
                 CornerRadius = new CornerRadius(3),
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
+                HorizontalAlignment = HorizontalAlignment.Left,
                 Width = Math.Max(8, 220.0 * m.Count / maxCount)
             };
             barBg.Child = barFill;
@@ -679,18 +1455,22 @@ public partial class MainWindow : Window
 
     private void RenderRecentJobs(List<TelemetryEvent> jobs)
     {
+        var top25 = jobs.Take(25).ToList();
+        string fp = string.Join(";", top25.Select(ev => $"{ev.JobId}:{ev.Ts}:{ev.Summary}:{ev.TokensPerSec:0.0}"));
+        if (fp == _lastRecentJobsFingerprint && RecentJobsPanel.Children.Count > 0) return;
+        _lastRecentJobsFingerprint = fp;
+
         RecentJobsPanel.Children.Clear();
-        if (jobs.Count == 0)
+        if (top25.Count == 0)
         {
-            RecentJobsPanel.Children.Add(new TextBlock
-            {
-                Text = "No completed jobs yet.",
-                Foreground = (Brush)FindResource("TextSecondary"),
-                FontSize = 12
-            });
+            RecentJobsPanel.Children.Add(CreateSelectableBox(
+                "No completed jobs yet.",
+                (Brush)FindResource("TextSecondary"),
+                12));
             return;
         }
-        foreach (var ev in jobs.Take(25))
+        var mono = new FontFamily("Consolas");
+        foreach (var ev in top25)
         {
             var row = new Grid { Margin = new Thickness(0, 0, 0, 6) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(68) });
@@ -703,48 +1483,40 @@ public partial class MainWindow : Window
                 Background = ev.CacheHit ? new SolidColorBrush(Color.FromRgb(59, 46, 17)) : (Brush)FindResource("BgCardAlt"),
                 CornerRadius = new CornerRadius(4),
                 Padding = new Thickness(6, 2, 6, 2),
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Left
+                HorizontalAlignment = HorizontalAlignment.Left
             };
             badge.Child = new TextBlock
             {
                 Text = ev.CacheHit ? "cache" : ev.Mode,
-                FontFamily = new FontFamily("Consolas"),
+                FontFamily = mono,
                 FontSize = 10.5,
                 Foreground = ev.CacheHit ? (Brush)FindResource("AccentAmber") : (Brush)FindResource("AccentBlue")
             };
             Grid.SetColumn(badge, 0);
 
-            var sum = new TextBlock
-            {
-                Text = string.IsNullOrWhiteSpace(ev.Summary) ? $"{ev.Mode} ({ev.SourceHost})" : ev.Summary,
-                FontSize = 12,
-                Foreground = (Brush)FindResource("TextPrimary"),
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(6, 0, 8, 0)
-            };
+            string sumText = string.IsNullOrWhiteSpace(ev.Summary) ? $"{ev.Mode} ({ev.SourceHost})" : ev.Summary;
+            var sum = CreateSelectableBox(
+                sumText,
+                (Brush)FindResource("TextPrimary"),
+                12,
+                margin: new Thickness(6, 0, 8, 0),
+                tooltip: sumText);
             Grid.SetColumn(sum, 1);
 
-            var toks = new TextBlock
-            {
-                Text = $"{FormatCount(ev.PromptTokens + ev.CompletionTokens)} tok",
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 11,
-                Foreground = (Brush)FindResource("TextSecondary"),
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
-                VerticalAlignment = VerticalAlignment.Center
-            };
+            var toks = CreateSelectableBox(
+                $"{FormatCount(ev.PromptTokens + ev.CompletionTokens)} tok",
+                (Brush)FindResource("TextSecondary"),
+                11,
+                fontFamily: mono,
+                hAlign: HorizontalAlignment.Right);
             Grid.SetColumn(toks, 2);
 
-            var spd = new TextBlock
-            {
-                Text = ev.TokensPerSec > 0.1 ? $"{ev.TokensPerSec:0.1} t/s" : $"{ev.DurationMs}ms",
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 11,
-                Foreground = ev.TokensPerSec > 0.1 ? (Brush)FindResource("AccentGreen") : (Brush)FindResource("TextSecondary"),
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
-                VerticalAlignment = VerticalAlignment.Center
-            };
+            var spd = CreateSelectableBox(
+                ev.TokensPerSec > 0.1 ? $"{ev.TokensPerSec:0.0} t/s" : $"{ev.DurationMs}ms",
+                ev.TokensPerSec > 0.1 ? (Brush)FindResource("AccentGreen") : (Brush)FindResource("TextSecondary"),
+                11,
+                fontFamily: mono,
+                hAlign: HorizontalAlignment.Right);
             Grid.SetColumn(spd, 3);
 
             row.Children.Add(badge);
@@ -755,10 +1527,29 @@ public partial class MainWindow : Window
         }
     }
 
+    private static string FormatDuration(int? seconds)
+    {
+        if (!seconds.HasValue || seconds.Value <= 0) return "—";
+        int s = seconds.Value;
+        int h = s / 3600;
+        int m = (s % 3600) / 60;
+        int rem = s % 60;
+        if (h > 0) return $"{h}h {m:D2}m";
+        if (m > 0) return $"{m}m {rem:D2}s";
+        return $"{rem}s";
+    }
+
+    private static string FormatLearningRate(double? lr)
+    {
+        if (!lr.HasValue || lr.Value <= 0) return "—";
+        if (lr.Value < 0.01) return lr.Value.ToString("0.0e-0", CultureInfo.InvariantCulture);
+        return lr.Value.ToString("0.####", CultureInfo.InvariantCulture);
+    }
+
     public static string FormatCount(long n)
     {
-        if (n >= 1_000_000) return $"{n / 1_000_000.0:0.2}M";
-        if (n >= 1_000) return $"{n / 1_000.0:0.1}k";
+        if (n >= 1_000_000) return $"{n / 1_000_000.0:0.00}M";
+        if (n >= 1_000) return $"{n / 1_000.0:0.0}k";
         return n.ToString();
     }
 }

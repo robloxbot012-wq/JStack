@@ -62,7 +62,37 @@ public sealed class TrainingStatus
 {
     [JsonPropertyName("state")] public string State { get; set; } = "idle";
     [JsonPropertyName("stage")] public string Stage { get; set; } = "";
+    [JsonPropertyName("stageDetail")] public string StageDetail { get; set; } = "";
+    [JsonPropertyName("stageIndex")] public int StageIndex { get; set; }
+    [JsonPropertyName("stageTotal")] public int StageTotal { get; set; } = 5;
     [JsonPropertyName("startedUtc")] public string StartedUtc { get; set; } = "";
+    [JsonPropertyName("updatedUtc")] public string UpdatedUtc { get; set; } = "";
+    [JsonPropertyName("elapsedSec")] public int ElapsedSec { get; set; }
+    [JsonPropertyName("etaSec")] public int? EtaSec { get; set; }
+    [JsonPropertyName("step")] public int Step { get; set; }
+    [JsonPropertyName("totalSteps")] public int TotalSteps { get; set; }
+    [JsonPropertyName("epoch")] public double Epoch { get; set; }
+    [JsonPropertyName("totalEpochs")] public double TotalEpochs { get; set; }
+    [JsonPropertyName("progressPct")] public double ProgressPct { get; set; }
+    [JsonPropertyName("loss")] public double? Loss { get; set; }
+    [JsonPropertyName("startLoss")] public double? StartLoss { get; set; }
+    [JsonPropertyName("bestLoss")] public double? BestLoss { get; set; }
+    [JsonPropertyName("evalLoss")] public double? EvalLoss { get; set; }
+    [JsonPropertyName("learningRate")] public double? LearningRate { get; set; }
+    [JsonPropertyName("gradNorm")] public double? GradNorm { get; set; }
+    [JsonPropertyName("trainTokensPerSec")] public double TrainTokensPerSec { get; set; }
+    [JsonPropertyName("samplesPerSec")] public double SamplesPerSec { get; set; }
+    [JsonPropertyName("lossHistory")] public List<double> LossHistory { get; set; } = new();
+    [JsonPropertyName("evalLossHistory")] public List<double> EvalLossHistory { get; set; } = new();
+    [JsonPropertyName("datasetRows")] public int DatasetRows { get; set; }
+    [JsonPropertyName("holdoutRows")] public int HoldoutRows { get; set; }
+    [JsonPropertyName("adapterVersion")] public string AdapterVersion { get; set; } = "";
+    [JsonPropertyName("baseModelLabel")] public string BaseModelLabel { get; set; } = "";
+    [JsonPropertyName("loraConfigSummary")] public string LoraConfigSummary { get; set; } = "";
+    [JsonPropertyName("downloadGb")] public double DownloadGb { get; set; }
+    [JsonPropertyName("downloadTotalGb")] public double DownloadTotalGb { get; set; }
+    [JsonPropertyName("baselineScore")] public double? BaselineScore { get; set; }
+    [JsonPropertyName("logTail")] public List<string> LogTail { get; set; } = new();
     [JsonPropertyName("lastResult")] public string LastResult { get; set; } = "";
     [JsonPropertyName("lastScore")] public double? LastScore { get; set; }
     [JsonPropertyName("activeVersion")] public string ActiveVersion { get; set; } = "base";

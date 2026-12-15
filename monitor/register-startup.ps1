@@ -22,5 +22,5 @@ if ($isAdmin) {
         Write-Host "Added Windows Firewall inbound rule for TCP 11435 (Private/Domain)."
     }
 } else {
-    Write-Host "Note: If running on a LAN GPU host and client PCs cannot reach port 11435, allow TCP 11435 inbound in Windows Firewall (run this script once as Administrator)."
+    Write-Host "Note: If running on ServerPC and DESKTOP-UG77E1I cannot reach port 11435, allow TCP 11435 inbound in Windows Firewall (run this script once as Administrator)."
 }
