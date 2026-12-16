@@ -19,3 +19,6 @@ monitor/dist-stage/
 # OS / editor noise
 .DS_Store
 Thumbs.db
+
+monitor/**/bin/
+monitor/**/obj/
