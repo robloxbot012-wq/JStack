@@ -67,3 +67,14 @@ Run the cross-mode suite (LAN inference, Cloud Gateway auth/403/proxy, Cursor Cl
 ```bash
 node scripts/verify-all-modes.mjs
 ```
+
+
+## Testing rules (keep the monitor and circuit breaker clean)
+
+- Run `node scripts/run-all-verify.mjs` (or `--unit` without ServerPC) after any change under `scripts/`.
+- Any `verify-*.mjs` that imports `local-aide-client.mjs` / `local-macros.mjs` must set `process.env.LOCAL_AIDE_TEST = "1"`
+  (no production telemetry/usage.log/circuit-breaker writes) and usually `LOCAL_AIDE_OFFLINE = "1"` (no LLM calls),
+  or carry a `// local-aide-test: live-ok` marker. `verify-test-isolation.mjs` enforces this.
+- Callers with a deterministic fallback pass `bestEffort: true` to `runLocalAide` so misses never trip the breaker.
+- Timeouts from budgets under 15s never count against the circuit breaker (they can't tell slow from dead).
+- Never `process.exit()` past cleanup in tests; register `process.on("exit", ...)` for state files.

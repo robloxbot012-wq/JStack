@@ -1,8 +1,8 @@
 {
   "version": 2,
-  "dgSpecHash": "GFbFfQr3hqiU3jzwVWL5MsAARB6y4hiFVYbGzo3l5DEzgQfKdAJyGuguKjVBITIcHZk6wAbNVs3/K56+Mp1VPA==",
+  "dgSpecHash": "kkAWYONfZ3dBFCl1s/5KAvG6T4R8DTC1swRjkRQl+ABbEUtvtqnQGnrKdZ8LxzkBReV9EoKtUkh20Gjd06xDAw==",
   "success": true,
-  "projectFilePath": "C:\\Users\\Jaydon\\local-aide-repo\\monitor\\Tests\\LocalAideMonitor.Tests.csproj",
+  "projectFilePath": "C:\\Users\\Jaydon\\local-aide\\monitor\\Tests\\LocalAideMonitor.Tests.csproj",
   "expectedPackageFiles": [
     "C:\\Users\\Jaydon\\.nuget\\packages\\microsoft.codecoverage\\17.8.0\\microsoft.codecoverage.17.8.0.nupkg.sha512",
     "C:\\Users\\Jaydon\\.nuget\\packages\\microsoft.data.sqlite\\6.0.36\\microsoft.data.sqlite.6.0.36.nupkg.sha512",

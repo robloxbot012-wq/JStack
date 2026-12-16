@@ -1303,11 +1303,11 @@
   "project": {
     "version": "1.0.0",
     "restore": {
-      "projectUniqueName": "C:\\Users\\Jaydon\\local-aide-repo\\monitor\\Tests\\LocalAideMonitor.Tests.csproj",
+      "projectUniqueName": "C:\\Users\\Jaydon\\local-aide\\monitor\\Tests\\LocalAideMonitor.Tests.csproj",
       "projectName": "LocalAideMonitor.Tests",
-      "projectPath": "C:\\Users\\Jaydon\\local-aide-repo\\monitor\\Tests\\LocalAideMonitor.Tests.csproj",
+      "projectPath": "C:\\Users\\Jaydon\\local-aide\\monitor\\Tests\\LocalAideMonitor.Tests.csproj",
       "packagesPath": "C:\\Users\\Jaydon\\.nuget\\packages\\",
-      "outputPath": "C:\\Users\\Jaydon\\local-aide-repo\\monitor\\Tests\\obj\\",
+      "outputPath": "C:\\Users\\Jaydon\\local-aide\\monitor\\Tests\\obj\\",
       "projectStyle": "PackageReference",
       "configFilePaths": [
         "C:\\Users\\Jaydon\\AppData\\Roaming\\NuGet\\NuGet.Config"
@@ -1322,8 +1322,8 @@
         "net6.0-windows7.0": {
           "targetAlias": "net6.0-windows",
           "projectReferences": {
-            "C:\\Users\\Jaydon\\local-aide-repo\\monitor\\LocalAideMonitor.csproj": {
-              "projectPath": "C:\\Users\\Jaydon\\local-aide-repo\\monitor\\LocalAideMonitor.csproj"
+            "C:\\Users\\Jaydon\\local-aide\\monitor\\LocalAideMonitor.csproj": {
+              "projectPath": "C:\\Users\\Jaydon\\local-aide\\monitor\\LocalAideMonitor.csproj"
             }
           }
         }

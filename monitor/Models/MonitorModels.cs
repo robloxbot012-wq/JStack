@@ -123,6 +123,89 @@ public sealed class TrainingStatus
     [JsonPropertyName("diskFreedGb")] public double DiskFreedGb { get; set; }
     [JsonPropertyName("ollamaQwenTags")] public int OllamaQwenTags { get; set; } = 0;
     [JsonPropertyName("activeModelDigest")] public string ActiveModelDigest { get; set; } = "";
+    [JsonPropertyName("weightDecay")] public double? WeightDecay { get; set; }
+    [JsonPropertyName("roundSteps")] public int? RoundSteps { get; set; }
+    [JsonPropertyName("reuseFraction")] public double? ReuseFraction { get; set; }
+    [JsonPropertyName("fit")] public FitStatusModel? Fit { get; set; }
+    [JsonPropertyName("fitTimeline")] public List<FitTimelinePointModel> FitTimeline { get; set; } = new();
+}
+
+public sealed class FitSignalsModel
+{
+    [JsonPropertyName("testSlope")] public double? TestSlope { get; set; }
+    [JsonPropertyName("testZ")] public double? TestZ { get; set; }
+    [JsonPropertyName("trainSlope")] public double? TrainSlope { get; set; }
+    [JsonPropertyName("trainZ")] public double? TrainZ { get; set; }
+    [JsonPropertyName("gap")] public double? Gap { get; set; }
+    [JsonPropertyName("gapRef")] public double? GapRef { get; set; }
+    [JsonPropertyName("gapDelta")] public double? GapDelta { get; set; }
+    [JsonPropertyName("gapSlope")] public double? GapSlope { get; set; }
+    [JsonPropertyName("gapZ")] public double? GapZ { get; set; }
+    [JsonPropertyName("generalizationRatio")] public double? GeneralizationRatio { get; set; }
+    [JsonPropertyName("sigma")] public double? Sigma { get; set; }
+    [JsonPropertyName("riseFromBest")] public double? RiseFromBest { get; set; }
+    [JsonPropertyName("riseZ")] public double? RiseZ { get; set; }
+}
+
+public sealed class FitLeversModel
+{
+    [JsonPropertyName("lr")] public double? Lr { get; set; }
+    [JsonPropertyName("wd")] public double? Wd { get; set; }
+    [JsonPropertyName("roundSteps")] public int? RoundSteps { get; set; }
+    [JsonPropertyName("reuseFraction")] public double? ReuseFraction { get; set; }
+}
+
+public sealed class FitEventModel
+{
+    [JsonPropertyName("round")] public int Round { get; set; }
+    [JsonPropertyName("kind")] public string Kind { get; set; } = "";
+    [JsonPropertyName("lever")] public string Lever { get; set; } = "";
+    [JsonPropertyName("reason")] public string Reason { get; set; } = "";
+    [JsonPropertyName("verdictState")] public string VerdictState { get; set; } = "";
+    [JsonPropertyName("confidence")] public double Confidence { get; set; }
+    [JsonPropertyName("effectiveRound")] public int EffectiveRound { get; set; }
+    [JsonPropertyName("timestampUtc")] public string TimestampUtc { get; set; } = "";
+    [JsonPropertyName("label")] public string Label { get; set; } = "";
+}
+
+public sealed class FitControllerModel
+{
+    [JsonPropertyName("mode")] public string Mode { get; set; } = "act";
+    [JsonPropertyName("phase")] public string Phase { get; set; } = "idle";
+    [JsonPropertyName("trialProgress")] public string? TrialProgress { get; set; }
+    [JsonPropertyName("cooldownLeft")] public int CooldownLeft { get; set; }
+    [JsonPropertyName("levers")] public FitLeversModel? Levers { get; set; }
+    [JsonPropertyName("lastEvent")] public FitEventModel? LastEvent { get; set; }
+}
+
+public sealed class FitStatusModel
+{
+    [JsonPropertyName("round")] public int Round { get; set; }
+    [JsonPropertyName("state")] public string State { get; set; } = "warming_up";
+    [JsonPropertyName("subtype")] public string? Subtype { get; set; }
+    [JsonPropertyName("severity")] public string Severity { get; set; } = "neutral";
+    [JsonPropertyName("confidence")] public double Confidence { get; set; }
+    [JsonPropertyName("nValid")] public int NValid { get; set; }
+    [JsonPropertyName("warmupTarget")] public int WarmupTarget { get; set; } = 3;
+    [JsonPropertyName("isPartial")] public bool IsPartial { get; set; }
+    [JsonPropertyName("actionable")] public bool Actionable { get; set; }
+    [JsonPropertyName("explanation")] public string Explanation { get; set; } = "";
+    [JsonPropertyName("signals")] public FitSignalsModel? Signals { get; set; }
+    [JsonPropertyName("controller")] public FitControllerModel? Controller { get; set; }
+}
+
+public sealed class FitTimelinePointModel
+{
+    [JsonPropertyName("round")] public int Round { get; set; }
+    [JsonPropertyName("stepStart")] public int StepStart { get; set; }
+    [JsonPropertyName("stepEnd")] public int StepEnd { get; set; }
+    [JsonPropertyName("state")] public string State { get; set; } = "warming_up";
+    [JsonPropertyName("subtype")] public string? Subtype { get; set; }
+    [JsonPropertyName("confidence")] public double Confidence { get; set; }
+    [JsonPropertyName("isPartial")] public bool IsPartial { get; set; }
+    [JsonPropertyName("explanation")] public string Explanation { get; set; } = "";
+    [JsonPropertyName("correctionLabel")] public string? CorrectionLabel { get; set; }
+    [JsonPropertyName("correctionKind")] public string? CorrectionKind { get; set; }
 }
 
 public sealed class StatsSnapshot

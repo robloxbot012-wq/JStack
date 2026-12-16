@@ -107,7 +107,8 @@ public partial class LossHistoryView : UserControl
             history,
             latestOnly: _latestRunOnly,
             promotedOnly: promotedOnly,
-            movingAvgWindow: 5);
+            movingAvgWindow: 5,
+            liveFit: _poller.Latest?.TrainingStatus?.Fit);
         var d = _currentSeries.Diagnosis;
 
         string scopeTag = _latestRunOnly
@@ -254,6 +255,84 @@ public partial class LossHistoryView : UserControl
             Canvas.SetLeft(lbl, 4);
             Canvas.SetTop(lbl, y - 7);
             BigLossCanvas.Children.Add(lbl);
+        }
+
+        // 1b. Shaded fit-state regions (behind loss curves, skipping warming_up)
+        if (_currentSeries.FitRegions != null && _currentSeries.FitRegions.Count > 0)
+        {
+            var fitHealthyB = ResBrush("FitHealthy", Color.FromRgb(52, 208, 88));
+            var fitOverfitB = ResBrush("FitOverfit", Color.FromRgb(255, 105, 97));
+            var fitUnderfitB = ResBrush("FitUnderfit", Color.FromRgb(240, 160, 48));
+            var fitPlateauB = ResBrush("FitPlateau", Color.FromRgb(71, 163, 255));
+
+            foreach (var reg in _currentSeries.FitRegions)
+            {
+                if (string.Equals(reg.State, "warming_up", StringComparison.OrdinalIgnoreCase)) continue;
+                var baseBrush = reg.State.ToLowerInvariant() switch
+                {
+                    "healthy" => fitHealthyB,
+                    "overfitting" => fitOverfitB,
+                    "underfitting" => fitUnderfitB,
+                    "plateau" => fitPlateauB,
+                    _ => labelBrush
+                };
+                double x0 = MapX(Math.Max(0, reg.GlobalStartStep));
+                double x1 = MapX(Math.Max(reg.GlobalStartStep, reg.GlobalEndStep));
+                double w = Math.Max(4.0, x1 - x0);
+                var rect = new Rectangle
+                {
+                    Width = w,
+                    Height = _plotH,
+                    Fill = AlphaBrush(baseBrush, reg.IsPartial ? (byte)16 : (byte)32),
+                    Stroke = reg.IsPartial ? AlphaBrush(baseBrush, 80) : null,
+                    StrokeThickness = reg.IsPartial ? 1 : 0,
+                    StrokeDashArray = reg.IsPartial ? new DoubleCollection { 3, 2 } : null,
+                    IsHitTestVisible = false
+                };
+                Canvas.SetLeft(rect, x0);
+                Canvas.SetTop(rect, PadT);
+                BigLossCanvas.Children.Add(rect);
+            }
+        }
+
+        // 1c. Auto-correction / revert markers at top of chart
+        if (_currentSeries.CorrectionMarkers != null && _currentSeries.CorrectionMarkers.Count > 0)
+        {
+            var warnB = ResBrush("FitUnderfit", Color.FromRgb(240, 160, 48));
+            var errB = ResBrush("FitOverfit", Color.FromRgb(255, 105, 97));
+            foreach (var cm in _currentSeries.CorrectionMarkers)
+            {
+                double cx = MapX(Math.Max(0, cm.GlobalIndex));
+                bool isRevert = string.Equals(cm.Kind, "revert", StringComparison.OrdinalIgnoreCase);
+                var strokeB = isRevert ? errB : warnB;
+                BigLossCanvas.Children.Add(new Line
+                {
+                    X1 = cx, Y1 = PadT, X2 = cx, Y2 = PadT + _plotH,
+                    Stroke = AlphaBrush(strokeB, 110),
+                    StrokeThickness = 1,
+                    StrokeDashArray = new DoubleCollection { 2, 3 },
+                    IsHitTestVisible = false
+                });
+                var pill = new Border
+                {
+                    Background = cardElev,
+                    BorderBrush = strokeB,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(4, 1, 4, 1),
+                    ToolTip = cm.Label,
+                    Child = new TextBlock
+                    {
+                        Text = isRevert ? $"↺ R{cm.Round}" : $"⚡ R{cm.Round}",
+                        FontSize = 9.5,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = strokeB
+                    }
+                };
+                Canvas.SetLeft(pill, Math.Min(PadL + _plotW - 44, cx + 3));
+                Canvas.SetTop(pill, PadT + 2);
+                BigLossCanvas.Children.Add(pill);
+            }
         }
 
         // 2. Session/version dividers + AA Intelligence score badges
@@ -587,7 +666,17 @@ public partial class LossHistoryView : UserControl
             }
         }
 
-        HoverReadoutText.Text = $"Step {step}{(string.IsNullOrEmpty(sessLbl) ? "" : $" [{sessLbl}]")}  •  Train {trainStr}  •  Test {testStr}";
+        string fitHover = "";
+        if (_currentSeries.FitRegions != null)
+        {
+            var reg = _currentSeries.FitRegions.LastOrDefault(r => step >= r.GlobalStartStep && step <= r.GlobalEndStep);
+            if (reg != null)
+            {
+                fitHover = $"  •  Fit: {LossHistoryStore.FormatFitLabel(reg.State, reg.Subtype)} ({(int)Math.Round(reg.Confidence * 100)}%{(reg.IsPartial ? ", partial" : "")})";
+            }
+        }
+
+        HoverReadoutText.Text = $"Step {step}{(string.IsNullOrEmpty(sessLbl) ? "" : $" [{sessLbl}]")}  •  Train {trainStr}  •  Test {testStr}{fitHover}";
     }
 
     private void BigLossCanvas_MouseLeave(object sender, MouseEventArgs e) => HideHover();

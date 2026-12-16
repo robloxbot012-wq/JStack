@@ -15,7 +15,8 @@ public sealed class ThemeContrastTests
     {
         "TextPrimary", "TextSecondary", "TextTertiary", "AccentPrimary",
         "SignalLocal", "SignalCloud", "SignalGemini", "SignalGrok",
-        "SignalCursor", "SignalGitHub", "SignalWarning", "SignalDanger"
+        "SignalCursor", "SignalGitHub", "SignalWarning", "SignalDanger",
+        "FitHealthy", "FitOverfit", "FitUnderfit", "FitPlateau", "FitWarming"
     };
 
     [Theory]

@@ -22,6 +22,7 @@ public sealed class SavedLossSession
     [JsonPropertyName("trainLosses")] public List<double> TrainLosses { get; set; } = new();
     [JsonPropertyName("testLosses")] public List<double> TestLosses { get; set; } = new();
     [JsonPropertyName("testStepIndices")] public List<int> TestStepIndices { get; set; } = new();
+    [JsonPropertyName("fitTimeline")] public List<FitTimelinePointModel> FitTimeline { get; set; } = new();
 }
 
 public sealed class SavedLossHistory
@@ -48,11 +49,33 @@ public sealed class SessionBoundaryMarker
     public double? AaScore { get; init; }
 }
 
+public sealed class FitRegionSegment
+{
+    public int GlobalStartStep { get; init; }
+    public int GlobalEndStep { get; init; }
+    public string State { get; init; } = "warming_up";
+    public string? Subtype { get; init; }
+    public double Confidence { get; init; }
+    public bool IsPartial { get; init; }
+    public int Round { get; init; }
+}
+
+public sealed class CorrectionMarker
+{
+    public int GlobalIndex { get; init; }
+    public int Round { get; init; }
+    public string Label { get; init; } = "";
+    public string Kind { get; init; } = "";
+}
+
 public sealed class FitDiagnosis
 {
     public string Status { get; init; } = "Waiting for data";
     public string Severity { get; init; } = "neutral"; // healthy | warn | danger | info | neutral
     public string Explanation { get; init; } = "Run training to collect training and testing loss curves.";
+    public string StateKey { get; init; } = "warming_up";
+    public double? Confidence { get; init; }
+    public bool IsAuthoritative { get; init; }
     public double? LatestTrainRaw { get; init; }
     public double? LatestTrainSmoothed { get; init; }
     public double? StartTrainSmoothed { get; init; }
@@ -73,6 +96,8 @@ public sealed class CombinedLossSeries
     public List<CombinedTestPoint> TestPoints { get; init; } = new();
     public List<SessionBoundaryMarker> SessionBoundaries { get; init; } = new();
     public List<string> StepSessionLabels { get; init; } = new();
+    public List<FitRegionSegment> FitRegions { get; init; } = new();
+    public List<CorrectionMarker> CorrectionMarkers { get; init; } = new();
     public FitDiagnosis Diagnosis { get; init; } = new();
 }
 
@@ -156,7 +181,8 @@ public sealed class LossHistoryStore
                     AaScore = ts.CurrentIntelligenceScore,
                     TrainLosses = train,
                     TestLosses = test,
-                    TestStepIndices = testSteps
+                    TestStepIndices = testSteps,
+                    FitTimeline = MergeFitTimelines(null, ts.FitTimeline)
                 };
                 _history.Sessions.Add(existing);
                 changed = true;
@@ -175,6 +201,18 @@ public sealed class LossHistoryStore
                     existing.TestLosses = test;
                     existing.TestStepIndices = testSteps;
                     changed = true;
+                }
+                if (ts.FitTimeline != null && ts.FitTimeline.Count > 0)
+                {
+                    var mergedTl = MergeFitTimelines(existing.FitTimeline, ts.FitTimeline);
+                    if (mergedTl.Count != (existing.FitTimeline?.Count ?? 0) ||
+                        (mergedTl.Count > 0 && (existing.FitTimeline == null || existing.FitTimeline.Count == 0 ||
+                         mergedTl[^1].Round != existing.FitTimeline[^1].Round ||
+                         !string.Equals(mergedTl[^1].State, existing.FitTimeline[^1].State, StringComparison.Ordinal))))
+                    {
+                        existing.FitTimeline = mergedTl;
+                        changed = true;
+                    }
                 }
                 if (ts.Round > existing.Round)
                 {
@@ -243,6 +281,15 @@ public sealed class LossHistoryStore
                     }
                     if (rs.Round > local.Round) { local.Round = rs.Round; changed = true; }
                     if (rs.Promoted && !local.Promoted) { local.Promoted = true; changed = true; }
+                    if (rs.FitTimeline != null && rs.FitTimeline.Count > 0)
+                    {
+                        var mergedTl = MergeFitTimelines(local.FitTimeline, rs.FitTimeline);
+                        if (mergedTl.Count != (local.FitTimeline?.Count ?? 0))
+                        {
+                            local.FitTimeline = mergedTl;
+                            changed = true;
+                        }
+                    }
                     if (!string.IsNullOrWhiteSpace(rs.Version) && string.IsNullOrWhiteSpace(local.Version)) { local.Version = rs.Version; changed = true; }
                     if (rs.AaScore.HasValue && !local.AaScore.HasValue) { local.AaScore = rs.AaScore; changed = true; }
                 }
@@ -257,11 +304,34 @@ public sealed class LossHistoryStore
         }
     }
 
+    public static List<FitTimelinePointModel> MergeFitTimelines(
+        List<FitTimelinePointModel>? existing,
+        List<FitTimelinePointModel>? incoming)
+    {
+        var byRound = new SortedDictionary<int, FitTimelinePointModel>();
+        if (existing != null)
+        {
+            foreach (var p in existing)
+            {
+                if (p != null && p.Round >= 0) byRound[p.Round] = p;
+            }
+        }
+        if (incoming != null)
+        {
+            foreach (var p in incoming)
+            {
+                if (p != null && p.Round >= 0) byRound[p.Round] = p;
+            }
+        }
+        return byRound.Values.ToList();
+    }
+
     public static CombinedLossSeries BuildCombinedSeries(
         SavedLossHistory history,
         bool latestOnly,
         bool promotedOnly = false,
-        int movingAvgWindow = 5)
+        int movingAvgWindow = 5,
+        FitStatusModel? liveFit = null)
     {
         var sessions = (history.Sessions ?? new List<SavedLossSession>())
             .Where(s => (s.TrainLosses?.Count ?? 0) > 0 || (s.TestLosses?.Count ?? 0) > 0)
@@ -276,6 +346,8 @@ public sealed class LossHistoryStore
         var stepLabels = new List<string>();
         var testPts = new List<CombinedTestPoint>();
         var boundaries = new List<SessionBoundaryMarker>();
+        var fitRegions = new List<FitRegionSegment>();
+        var correctionMarkers = new List<CorrectionMarker>();
 
         int offset = 0;
         for (int si = 0; si < sessions.Count; si++)
@@ -317,11 +389,63 @@ public sealed class LossHistoryStore
                 });
             }
 
+            if (sess.FitTimeline != null && sess.FitTimeline.Count > 0)
+            {
+                int maxLocal = Math.Max(0, Math.Max(sTrain.Count, sTest.Count) - 1);
+                foreach (var pt in sess.FitTimeline.OrderBy(p => p.Round))
+                {
+                    int gStart = offset + Math.Clamp(pt.StepStart, 0, maxLocal);
+                    int gEnd = offset + Math.Clamp(Math.Max(pt.StepStart, pt.StepEnd), 0, maxLocal);
+                    if (fitRegions.Count > 0 &&
+                        !pt.IsPartial &&
+                        !fitRegions[^1].IsPartial &&
+                        string.Equals(fitRegions[^1].State, pt.State, StringComparison.OrdinalIgnoreCase) &&
+                        gStart <= fitRegions[^1].GlobalEndStep + 1)
+                    {
+                        var prev = fitRegions[^1];
+                        fitRegions[^1] = new FitRegionSegment
+                        {
+                            GlobalStartStep = prev.GlobalStartStep,
+                            GlobalEndStep = Math.Max(prev.GlobalEndStep, gEnd),
+                            State = prev.State,
+                            Subtype = pt.Subtype ?? prev.Subtype,
+                            Confidence = pt.Confidence,
+                            IsPartial = false,
+                            Round = pt.Round
+                        };
+                    }
+                    else
+                    {
+                        fitRegions.Add(new FitRegionSegment
+                        {
+                            GlobalStartStep = gStart,
+                            GlobalEndStep = gEnd,
+                            State = string.IsNullOrWhiteSpace(pt.State) ? "warming_up" : pt.State,
+                            Subtype = pt.Subtype,
+                            Confidence = Math.Clamp(pt.Confidence, 0.0, 1.0),
+                            IsPartial = pt.IsPartial,
+                            Round = pt.Round
+                        });
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(pt.CorrectionLabel))
+                    {
+                        correctionMarkers.Add(new CorrectionMarker
+                        {
+                            GlobalIndex = gEnd,
+                            Round = pt.Round,
+                            Label = pt.CorrectionLabel!,
+                            Kind = pt.CorrectionKind ?? ""
+                        });
+                    }
+                }
+            }
+
             offset += Math.Max(sTrain.Count, sTest.Count);
         }
 
         var smoothed = ComputeMovingAverage(rawTrain, Math.Max(1, movingAvgWindow));
-        var diag = ComputeFitDiagnosis(rawTrain, smoothed, testPts, sessions.Count);
+        var diag = DescribeSeries(rawTrain, smoothed, testPts, sessions, liveFit);
 
         return new CombinedLossSeries
         {
@@ -330,15 +454,41 @@ public sealed class LossHistoryStore
             TestPoints = testPts,
             SessionBoundaries = boundaries,
             StepSessionLabels = stepLabels,
+            FitRegions = fitRegions,
+            CorrectionMarkers = correctionMarkers,
             Diagnosis = diag
         };
     }
 
-    private static FitDiagnosis ComputeFitDiagnosis(
+    public static string FormatFitLabel(string? state, string? subtype)
+    {
+        string baseLbl = (state ?? "").Trim().ToLowerInvariant() switch
+        {
+            "healthy" => "Healthy",
+            "overfitting" => "Overfitting",
+            "underfitting" => "Underfitting",
+            "plateau" => "Plateau",
+            "warming_up" => "Warming Up",
+            _ => "No Fit Verdict"
+        };
+        return string.IsNullOrWhiteSpace(subtype) ? baseLbl : $"{baseLbl} ({subtype})";
+    }
+
+    public static string SeverityForState(string? state) => (state ?? "").Trim().ToLowerInvariant() switch
+    {
+        "healthy" => "healthy",
+        "overfitting" => "danger",
+        "underfitting" => "warn",
+        "plateau" => "info",
+        _ => "neutral"
+    };
+
+    private static FitDiagnosis DescribeSeries(
         List<double> rawTrain,
         List<double> smoothedTrain,
         List<CombinedTestPoint> testPts,
-        int sessionCount)
+        List<SavedLossSession> sessions,
+        FitStatusModel? liveFit)
     {
         if (rawTrain.Count == 0 && testPts.Count == 0)
         {
@@ -347,7 +497,7 @@ public sealed class LossHistoryStore
                 Status = "No Saved Loss Data",
                 Severity = "neutral",
                 Explanation = "Start training to record cumulative training & testing loss curves.",
-                SessionCount = sessionCount
+                SessionCount = sessions.Count
             };
         }
 
@@ -372,58 +522,45 @@ public sealed class LossHistoryStore
             ? latestTest.Value - latestSmooth.Value
             : null;
 
+        // Single source of truth: Python fit_control verdict only (never compute divergent C# heuristics)
         string status;
         string severity;
         string explanation;
+        string stateKey = "warming_up";
+        double? confidence = null;
+        bool authoritative = false;
 
-        if (testPts.Count < 2)
+        var lastTimelinePt = sessions.Count > 0 && sessions[^1].FitTimeline != null && sessions[^1].FitTimeline.Count > 0
+            ? sessions[^1].FitTimeline[^1]
+            : null;
+
+        if (liveFit != null && !string.IsNullOrWhiteSpace(liveFit.State))
         {
-            status = "Collecting Baseline";
-            severity = "info";
-            explanation = "Need at least 2 testing loss evaluations to measure generalization trend (underfitting vs. overfitting).";
+            stateKey = liveFit.State;
+            confidence = Math.Clamp(liveFit.Confidence, 0.0, 1.0);
+            status = $"{FormatFitLabel(liveFit.State, liveFit.Subtype)} • {(int)Math.Round(confidence.Value * 100)}%";
+            severity = string.IsNullOrWhiteSpace(liveFit.Severity) ? SeverityForState(liveFit.State) : liveFit.Severity;
+            explanation = string.IsNullOrWhiteSpace(liveFit.Explanation)
+                ? "Authoritative verdict from ServerPC fit detector."
+                : liveFit.Explanation;
+            authoritative = true;
+        }
+        else if (lastTimelinePt != null)
+        {
+            stateKey = lastTimelinePt.State;
+            confidence = Math.Clamp(lastTimelinePt.Confidence, 0.0, 1.0);
+            status = $"{FormatFitLabel(lastTimelinePt.State, lastTimelinePt.Subtype)} • {(int)Math.Round(confidence.Value * 100)}%";
+            severity = SeverityForState(lastTimelinePt.State);
+            explanation = string.IsNullOrWhiteSpace(lastTimelinePt.Explanation)
+                ? $"Recorded at Round {lastTimelinePt.Round} by ServerPC fit detector."
+                : lastTimelinePt.Explanation;
+            authoritative = true;
         }
         else
         {
-            double testRiseFromBest = latestTest!.Value - bestTest!.Value;
-            double recentTestDelta = testPts[^1].Loss - testPts[^2].Loss;
-            double trainDelta = (startSmooth.HasValue && latestSmooth.HasValue)
-                ? (latestSmooth.Value - startSmooth.Value)
-                : 0.0;
-
-            bool trainFalling = trainDelta < -0.05;
-            bool testWorseThanBest = testRiseFromBest > 0.015;
-            bool testRisingRecently = recentTestDelta > 0.012;
-
-            if (testWorseThanBest && (trainFalling || testRisingRecently))
-            {
-                status = "Overfitting Signal";
-                severity = "danger";
-                explanation = $"Testing loss rose +{testRiseFromBest:F4} above its all-time best ({bestTest.Value:F4} at step {bestStep}) while training loss kept dropping. Consider stopping or lowering learning rate.";
-            }
-            else if (latestTest.Value <= bestTest.Value + 0.010 && recentTestDelta < -0.005)
-            {
-                status = "Healthy Generalization";
-                severity = "healthy";
-                explanation = $"Testing loss is improving ({startTest!.Value:F4} -> {latestTest.Value:F4}, delta {latestTest.Value - startTest.Value:+0.0000;-0.0000}) alongside training loss — no overfitting detected.";
-            }
-            else if (Math.Abs(recentTestDelta) <= 0.008 && latestTest.Value <= bestTest.Value + 0.015)
-            {
-                status = "Converged / Plateau";
-                severity = "info";
-                explanation = $"Testing loss has stabilized near its best ({bestTest.Value:F4}, last delta {recentTestDelta:+0.0000;-0.0000}). Additional rounds show diminishing returns.";
-            }
-            else if (latestSmooth.HasValue && latestSmooth.Value > 2.2 && Math.Abs(trainDelta) < 0.08)
-            {
-                status = "Underfitting / High Loss";
-                severity = "warn";
-                explanation = $"Both training loss ({latestSmooth.Value:F4}) and testing loss ({latestTest.Value:F4}) remain high with little drop. More steps, slightly higher LR, or higher LoRA rank may help.";
-            }
-            else
-            {
-                status = "Learning / Monitoring";
-                severity = "healthy";
-                explanation = $"Testing loss is {latestTest.Value:F4} (best {bestTest.Value:F4} at step {bestStep}). Watch for testing loss turning upward while training loss keeps falling.";
-            }
+            status = "No Fit Verdict (Pre-Detector)";
+            severity = "neutral";
+            explanation = "This saved session predates the ServerPC fit detector. Run a new session to collect authoritative fit verdicts.";
         }
 
         return new FitDiagnosis
@@ -431,6 +568,9 @@ public sealed class LossHistoryStore
             Status = status,
             Severity = severity,
             Explanation = explanation,
+            StateKey = stateKey,
+            Confidence = confidence,
+            IsAuthoritative = authoritative,
             LatestTrainRaw = latestRaw,
             LatestTrainSmoothed = latestSmooth,
             StartTrainSmoothed = startSmooth,
@@ -441,7 +581,7 @@ public sealed class LossHistoryStore
             GapTestMinusTrain = gap,
             TotalTrainSteps = rawTrain.Count,
             TotalTestEvals = testPts.Count,
-            SessionCount = sessionCount
+            SessionCount = sessions.Count
         };
     }
 

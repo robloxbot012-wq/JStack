@@ -244,15 +244,29 @@ public partial class MainWindow : Window
             SidebarLocalBadge.Visibility = Visibility.Collapsed;
         }
 
+        var trainState = (s.TrainingStatus?.State ?? "idle").Trim().ToLowerInvariant();
+        bool isTraining = trainState == "running" || trainState == "evaluating";
+        bool hostReachable = (s.Source ?? "").StartsWith("serverpc", StringComparison.OrdinalIgnoreCase);
+
         if (s.QuietHours)
         {
             SideDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "SignalWarning");
             SideServerText.Text = "Quiet Hours";
         }
+        else if (isTraining)
+        {
+            SideDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentPrimary");
+            SideServerText.Text = "ServerPC Training";
+        }
         else if (s.ServerOnline)
         {
             SideDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "SignalLocal");
             SideServerText.Text = "ServerPC Online";
+        }
+        else if (hostReachable)
+        {
+            SideDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "SignalWarning");
+            SideServerText.Text = "Ollama Paused";
         }
         else
         {

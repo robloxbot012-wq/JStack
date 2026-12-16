@@ -82,7 +82,13 @@ public partial class MiniBarWindow : Window
 
     private void Render()
     {
-        string dotKey = _lastStats.QuietHours ? "SignalWarning" : (_lastStats.ServerOnline ? "SignalLocal" : "SignalDanger");
+        var trainState = (_lastStats.TrainingStatus?.State ?? "idle").Trim().ToLowerInvariant();
+        bool isTraining = trainState == "running" || trainState == "evaluating";
+        bool hostReachable = (_lastStats.Source ?? "").StartsWith("serverpc", StringComparison.OrdinalIgnoreCase);
+        string dotKey = _lastStats.QuietHours ? "SignalWarning"
+            : (isTraining ? "AccentPrimary"
+            : (_lastStats.ServerOnline ? "SignalLocal"
+            : (hostReachable ? "SignalWarning" : "SignalDanger")));
         MiniDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, dotKey);
 
         var today = _lastCloud.ByWindow[TimeWindow.Today];

@@ -40,6 +40,11 @@
     <SolidColorBrush x:Key="SignalGitHub" Color="#C084FC"/>
     <SolidColorBrush x:Key="SignalWarning" Color="#F0A030"/>
     <SolidColorBrush x:Key="SignalDanger" Color="#FF6961"/>
+    <SolidColorBrush x:Key="FitHealthy" Color="#34D058"/>
+    <SolidColorBrush x:Key="FitOverfit" Color="#FF6961"/>
+    <SolidColorBrush x:Key="FitUnderfit" Color="#F0A030"/>
+    <SolidColorBrush x:Key="FitPlateau" Color="#47A3FF"/>
+    <SolidColorBrush x:Key="FitWarming" Color="#9B9AFF"/>
 
     <!-- Subtle tint fills for badges/pills -->
     <SolidColorBrush x:Key="TintLocalBg" Color="#183322"/>

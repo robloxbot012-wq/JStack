@@ -192,7 +192,15 @@
                         <Ellipse Width="8" Height="8" Fill="{DynamicResource SignalCursor}" Margin="0,0,5,0"/>
                         <TextBlock Text="Testing Loss (64 frozen)" FontSize="11" Foreground="{DynamicResource TextPrimary}" Margin="0,0,12,0"/>
                         <Rectangle Width="11" Height="2" Fill="{DynamicResource SignalLocal}" Margin="0,0,5,0" VerticalAlignment="Center"/>
-                        <TextBlock Text="Best Test / AA" FontSize="11" Foreground="{DynamicResource TextSecondary}"/>
+                        <TextBlock Text="Best Test / AA" FontSize="11" Foreground="{DynamicResource TextSecondary}" Margin="0,0,12,0"/>
+                        <Rectangle Width="9" Height="9" Fill="{DynamicResource FitHealthy}" Opacity="0.35" Margin="0,0,4,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="Healthy" FontSize="10.5" Foreground="{DynamicResource TextSecondary}" Margin="0,0,8,0"/>
+                        <Rectangle Width="9" Height="9" Fill="{DynamicResource FitOverfit}" Opacity="0.35" Margin="0,0,4,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="Overfit" FontSize="10.5" Foreground="{DynamicResource TextSecondary}" Margin="0,0,8,0"/>
+                        <Rectangle Width="9" Height="9" Fill="{DynamicResource FitUnderfit}" Opacity="0.35" Margin="0,0,4,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="Underfit" FontSize="10.5" Foreground="{DynamicResource TextSecondary}" Margin="0,0,8,0"/>
+                        <Rectangle Width="9" Height="9" Fill="{DynamicResource FitPlateau}" Opacity="0.35" Margin="0,0,4,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="Plateau" FontSize="10.5" Foreground="{DynamicResource TextSecondary}"/>
                     </StackPanel>
                     <TextBlock x:Name="HoverReadoutText"
                                Text="Hover over graph to inspect exact step &amp; testing loss"

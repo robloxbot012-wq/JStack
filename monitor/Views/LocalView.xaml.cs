@@ -134,6 +134,8 @@ public partial class LocalView : UserControl
         _wasTrainingActive = isActive;
         ApplySubView();
 
+        bool hostReachable = (s.Source ?? "").StartsWith("serverpc", StringComparison.OrdinalIgnoreCase);
+
         if (s.QuietHours)
         {
             StatusPill.Background = (Brush)FindResource("TintWarningBg");
@@ -141,12 +143,26 @@ public partial class LocalView : UserControl
             StatusLabel.Foreground = (Brush)FindResource("SignalWarning");
             StatusLabel.Text = "Quiet Hours (00:30–06:00)";
         }
+        else if (isActive)
+        {
+            StatusPill.Background = (Brush)FindResource("TintBlueBg");
+            StatusDot.Fill = (Brush)FindResource("AccentPrimary");
+            StatusLabel.Foreground = (Brush)FindResource("AccentPrimary");
+            StatusLabel.Text = "ServerPC Training";
+        }
         else if (s.ServerOnline)
         {
             StatusPill.Background = (Brush)FindResource("TintLocalBg");
             StatusDot.Fill = (Brush)FindResource("SignalLocal");
             StatusLabel.Foreground = (Brush)FindResource("SignalLocal");
             StatusLabel.Text = "ServerPC Online";
+        }
+        else if (hostReachable)
+        {
+            StatusPill.Background = (Brush)FindResource("TintWarningBg");
+            StatusDot.Fill = (Brush)FindResource("SignalWarning");
+            StatusLabel.Foreground = (Brush)FindResource("SignalWarning");
+            StatusLabel.Text = "Ollama Paused";
         }
         else
         {

@@ -132,8 +132,12 @@ public sealed class LanStatsServer : IDisposable
 
     public StatsSnapshot GetSnapshot()
     {
-        var snap = _store.BuildSnapshot("serverpc-host", Environment.MachineName, _ollamaOnline, _latestGpu, _latestModels);
-        snap.TrainingStatus = ReadTrainingStatus();
+        var trainingStatus = ReadTrainingStatus();
+        var trainState = (trainingStatus.State ?? "idle").Trim().ToLowerInvariant();
+        bool isTrainingActive = trainState == "running" || trainState == "evaluating";
+        bool serverOnline = _ollamaOnline || isTrainingActive;
+        var snap = _store.BuildSnapshot("serverpc-host", Environment.MachineName, serverOnline, _latestGpu, _latestModels);
+        snap.TrainingStatus = trainingStatus;
         _lossHistory.IngestTrainingStatus(snap.TrainingStatus);
         return snap;
     }
@@ -248,7 +252,7 @@ public sealed class LanStatsServer : IDisposable
         catch { }
     }
 
-    private static TrainingStatus ParseTrainingStatusTolerant(string raw)
+    internal static TrainingStatus ParseTrainingStatusTolerant(string raw)
     {
         var s = new TrainingStatus();
         using var doc = JsonDocument.Parse(raw);
@@ -407,10 +411,40 @@ public sealed class LanStatsServer : IDisposable
         s.DiskFreedGb = GetDbl("diskFreedGb") ?? 0;
         s.OllamaQwenTags = GetInt("ollamaQwenTags") ?? 1;
         s.ActiveModelDigest = GetStr("activeModelDigest");
+        s.WeightDecay = GetDbl("weightDecay");
+        s.RoundSteps = GetInt("roundSteps");
+        s.ReuseFraction = GetDbl("reuseFraction");
+        if (TryProp("fit", out var fitEl) && fitEl.ValueKind == JsonValueKind.Object)
+        {
+            try
+            {
+                s.Fit = JsonSerializer.Deserialize<FitStatusModel>(fitEl.GetRawText());
+            }
+            catch { s.Fit = null; }
+        }
+        if (TryProp("fitTimeline", out var ftEl) && ftEl.ValueKind == JsonValueKind.Array)
+        {
+            var list = new List<FitTimelinePointModel>();
+            foreach (var item in ftEl.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                try
+                {
+                    var pt = JsonSerializer.Deserialize<FitTimelinePointModel>(item.GetRawText());
+                    if (pt != null && !string.IsNullOrWhiteSpace(pt.State))
+                    {
+                        pt.Confidence = Math.Clamp(pt.Confidence, 0.0, 1.0);
+                        list.Add(pt);
+                    }
+                }
+                catch { }
+            }
+            s.FitTimeline = list;
+        }
         return s;
     }
 
-    private static void NormalizeTrainingStatus(TrainingStatus status)
+    internal static void NormalizeTrainingStatus(TrainingStatus status)
     {
         status.State ??= "idle";
         status.Stage ??= "";
@@ -429,6 +463,14 @@ public sealed class LanStatsServer : IDisposable
         status.TestingLossHistory ??= new List<double>();
         status.TestingLossStepIndices ??= new List<int>();
         status.LogTail ??= new List<string>();
+        status.FitTimeline ??= new List<FitTimelinePointModel>();
+        if (status.Fit != null)
+        {
+            status.Fit.State = string.IsNullOrWhiteSpace(status.Fit.State) ? "warming_up" : status.Fit.State;
+            status.Fit.Severity = string.IsNullOrWhiteSpace(status.Fit.Severity) ? "neutral" : status.Fit.Severity;
+            status.Fit.Explanation ??= "";
+            status.Fit.Confidence = Math.Clamp(status.Fit.Confidence, 0.0, 1.0);
+        }
     }
 
     private static List<string> ReadNewestTrainingLogTail(int maxLines = 16)
@@ -588,7 +630,12 @@ public sealed class LanStatsServer : IDisposable
                             ["promotedCount"] = pc,
                             ["diskFreedGb"] = dfg,
                             ["startLoss"] = null,
-                            ["bestTrainLoss"] = null
+                            ["bestTrainLoss"] = null,
+                            ["currentLr"] = null,
+                            ["currentWeightDecay"] = null,
+                            ["currentRoundSteps"] = null,
+                            ["currentReuseFraction"] = null,
+                            ["fit"] = null
                         };
                         var tmpM = ContinuousMetricsPath + ".tmp";
                         File.WriteAllText(tmpM, JsonSerializer.Serialize(resetObj, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));

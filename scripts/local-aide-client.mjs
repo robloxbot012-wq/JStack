@@ -538,9 +538,9 @@ export function isLocalAideTestMode() {
 const BREAKER_MIN_BUDGET_MS = 15000;
 
 function sendTelemetry(endpoint, pathSuffix, obj) {
-  if (isLocalAideTestMode()) return;
-  if (!endpoint?.monitorBaseUrl) return;
-  httpRequestJson(`${endpoint.monitorBaseUrl}${pathSuffix}`, {
+  if (isLocalAideTestMode()) return Promise.resolve();
+  if (!endpoint?.monitorBaseUrl) return Promise.resolve();
+  return httpRequestJson(`${endpoint.monitorBaseUrl}${pathSuffix}`, {
     method: "POST",
     headers: endpoint.headers || {},
     body: obj,
@@ -1068,17 +1068,20 @@ export async function runLocalAide(input = {}) {
     options: { temperature: 0, num_predict: Number(input.numPredict || 4096) },
   };
 
-  sendTelemetry(endpoint, "/ingest/start", {
-    ts: new Date().toISOString(),
-    jobId,
-    slot: slot.slotNum,
-    sourceHost: getMachineName(),
-    targetHost: endpoint.host,
-    model,
-    mode: modeTag,
-    summary: taskSummary,
-    status: "running",
-  });
+  const isBestEffort = input.bestEffort === true;
+  if (!isBestEffort) {
+    sendTelemetry(endpoint, "/ingest/start", {
+      ts: new Date().toISOString(),
+      jobId,
+      slot: slot.slotNum,
+      sourceHost: getMachineName(),
+      targetHost: endpoint.host,
+      model,
+      mode: modeTag,
+      summary: taskSummary,
+      status: "running",
+    });
+  }
 
   const remainingMs = cacheShield
     ? Math.max(1000, callDeadlineMs - Date.now())
@@ -1090,16 +1093,18 @@ export async function runLocalAide(input = {}) {
       timeoutMs: remainingMs,
       ttftMs,
       idleStreamMs,
-      onTick: (liveTps) => {
-        sendTelemetry(endpoint, "/ingest/tick", {
-          jobId,
-          slot: slot.slotNum,
-          sourceHost: getMachineName(),
-          mode: modeTag,
-          summary: taskSummary,
-          tokensPerSec: liveTps,
-        });
-      },
+      onTick: isBestEffort
+        ? undefined
+        : (liveTps) => {
+            sendTelemetry(endpoint, "/ingest/tick", {
+              jobId,
+              slot: slot.slotNum,
+              sourceHost: getMachineName(),
+              mode: modeTag,
+              summary: taskSummary,
+              tokensPerSec: liveTps,
+            });
+          },
     });
   } finally {
     releaseSlot(slot.slotPath);

@@ -16,8 +16,9 @@
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="210"/>
-            <RowDefinition Height="138"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="200"/>
+            <RowDefinition Height="134"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
@@ -100,8 +101,39 @@
             </Border>
         </UniformGrid>
 
+        <!-- Row 1b: Fit Diagnostic & Auto-Controller Card -->
+        <Border Grid.Row="1" Style="{DynamicResource AppleCardStyle}" Padding="14,10" Margin="0,0,0,12">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="1.2*"/>
+                    <ColumnDefinition Width="1.1*"/>
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,0">
+                    <Border x:Name="FitVerdictBadge" Background="{DynamicResource TintPurpleBg}" BorderBrush="{DynamicResource FitWarming}" BorderThickness="1" CornerRadius="7" Padding="10,5" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse x:Name="FitVerdictDot" Width="7" Height="7" Fill="{DynamicResource FitWarming}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                            <TextBox x:Name="FitVerdictText" Style="{DynamicResource SelectableReadOnlyText}" Text="WARMING UP" FontSize="11.5" FontWeight="Bold" Foreground="{DynamicResource FitWarming}" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                    <TextBox x:Name="FitConfidenceText" Style="{DynamicResource SelectableReadOnlyText}" Text="0%" FontFamily="{StaticResource MonoFontFamily}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,14,0">
+                    <TextBox x:Name="FitSignalsText" Style="{DynamicResource SelectableReadOnlyText}" Text="Gap Δ — • Test Slope — • Train Slope — • Gen Ratio —" FontFamily="{StaticResource MonoFontFamily}" FontSize="11" Foreground="{DynamicResource TextPrimary}"/>
+                    <TextBox x:Name="FitExplanationText" Style="{DynamicResource SelectableReadOnlyText}" Text="Waiting for valid training rounds to compute fit signals." FontSize="11" Foreground="{DynamicResource TextSecondary}" Margin="0,2,0,0"/>
+                </StackPanel>
+
+                <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                    <TextBox x:Name="FitLeversText" Style="{DynamicResource SelectableReadOnlyText}" Text="LR — • WD — • Steps — • Reuse — • Mode act" FontFamily="{StaticResource MonoFontFamily}" FontSize="11" Foreground="{DynamicResource TextPrimary}"/>
+                    <TextBox x:Name="FitLastCorrectionText" Style="{DynamicResource SelectableReadOnlyText}" Text="Auto-controller: idle — no corrections applied yet." FontSize="11" Foreground="{DynamicResource TextSecondary}" Margin="0,2,0,0"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
         <!-- Row 2: 2 Real-Time Charts -->
-        <Grid Grid.Row="1" Margin="0,0,0,12">
+        <Grid Grid.Row="2" Margin="0,0,0,12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="12"/>
@@ -144,7 +176,7 @@
         </Grid>
 
         <!-- Row 3: TRAINING PIPELINE Card -->
-        <Border Grid.Row="2" Style="{DynamicResource AppleCardStyle}" Padding="16,12" Margin="0,0,0,12">
+        <Border Grid.Row="3" Style="{DynamicResource AppleCardStyle}" Padding="16,12" Margin="0,0,0,12">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
@@ -203,7 +235,7 @@
         </Border>
 
         <!-- Row 4: Bottom Split -->
-        <Grid Grid.Row="3">
+        <Grid Grid.Row="4">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="0.78*"/>
                 <ColumnDefinition Width="12"/>

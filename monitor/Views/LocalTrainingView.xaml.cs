@@ -9,6 +9,7 @@ using System.Windows.Media;
 using LocalAideMonitor.Domain;
 using LocalAideMonitor.Models;
 using LocalAideMonitor.Motion;
+using LocalAideMonitor.Services;
 using LocalAideMonitor.Theming;
 
 namespace LocalAideMonitor.Views;
@@ -236,6 +237,7 @@ public partial class LocalTrainingView : UserControl
         string elapsedStr = elapsedSec > 0 ? Formatters.FormatDuration(elapsedSec) : "0s";
         TrainTimingText.Text = $"Elapsed {elapsedStr} • ETA {etaStr} • {pct:0.#}%";
 
+        RenderFitCard(ts);
         RenderRunDetails(ts, tState);
         RenderTrainingLogs(ts);
         DrawCharts(s);
@@ -370,6 +372,84 @@ public partial class LocalTrainingView : UserControl
         return new LinearGradientBrush(c1, c2, new Point(0, 0.5), new Point(1, 0.5));
     }
 
+    private void RenderFitCard(TrainingStatus ts)
+    {
+        var fit = ts.Fit;
+        if (fit == null)
+        {
+            var warmBrush = (Brush)FindResource("FitWarming");
+            FitVerdictBadge.Background = (Brush)FindResource("TintPurpleBg");
+            FitVerdictBadge.BorderBrush = warmBrush;
+            FitVerdictDot.Fill = warmBrush;
+            FitVerdictText.Foreground = warmBrush;
+            FitVerdictText.Text = "WAITING FOR FIT DATA";
+            FitConfidenceText.Text = "—";
+            FitSignalsText.Text = "Gap Δ — • Test Slope — • Train Slope — • Gen Ratio —";
+            FitExplanationText.Text = "Run continuous training to collect authoritative ServerPC fit verdicts.";
+            FitLeversText.Text = $"LR {FormatLearningRate(ts.LearningRate)} • WD {(ts.WeightDecay.HasValue ? ts.WeightDecay.Value.ToString("0.###", CultureInfo.InvariantCulture) : "—")} • Steps {(ts.RoundSteps.HasValue ? ts.RoundSteps.Value.ToString(CultureInfo.InvariantCulture) : "—")} • Reuse {(ts.ReuseFraction.HasValue ? $"{ts.ReuseFraction.Value * 100:0}%" : "—")}";
+            FitLastCorrectionText.Text = "Auto-controller: standby";
+            return;
+        }
+
+        string st = (fit.State ?? "warming_up").Trim().ToLowerInvariant();
+        (string fgKey, string bgKey) = st switch
+        {
+            "healthy" => ("FitHealthy", "TintLocalBg"),
+            "overfitting" => ("FitOverfit", "TintDangerBg"),
+            "underfitting" => ("FitUnderfit", "TintWarningBg"),
+            "plateau" => ("FitPlateau", "TintBlueBg"),
+            _ => ("FitWarming", "TintPurpleBg")
+        };
+        var fg = (Brush)FindResource(fgKey);
+        FitVerdictBadge.Background = (Brush)FindResource(bgKey);
+        FitVerdictBadge.BorderBrush = fg;
+        FitVerdictDot.Fill = fg;
+        FitVerdictText.Foreground = fg;
+        string lbl = LossHistoryStore.FormatFitLabel(fit.State, fit.Subtype).ToUpperInvariant();
+        if (st == "warming_up") lbl = $"WARMING UP ({fit.NValid}/{Math.Max(1, fit.WarmupTarget)})";
+        if (fit.IsPartial) lbl += " • PARTIAL";
+        FitVerdictText.Text = lbl;
+        FitConfidenceText.Text = $"{(int)Math.Round(Math.Clamp(fit.Confidence, 0.0, 1.0) * 100)}%";
+
+        var sig = fit.Signals;
+        string gapDeltaStr = sig?.GapDelta.HasValue == true ? $"{sig.GapDelta.Value:+0.000;-0.000}" : "—";
+        string testSlopeStr = sig?.TestSlope.HasValue == true
+            ? $"{sig.TestSlope.Value:+0.0000;-0.0000}/rd{(sig.TestZ.HasValue ? $" (z {sig.TestZ.Value:+0.0;-0.0})" : "")}"
+            : "—";
+        string trainSlopeStr = sig?.TrainSlope.HasValue == true ? $"{sig.TrainSlope.Value:+0.0000;-0.0000}/rd" : "—";
+        string genRatioStr = sig?.GeneralizationRatio.HasValue == true ? $"{sig.GeneralizationRatio.Value:0.00}x" : "—";
+        FitSignalsText.Text = $"Gap Δ {gapDeltaStr} • Test {testSlopeStr} • Train {trainSlopeStr} • Ratio {genRatioStr}";
+        FitExplanationText.Text = string.IsNullOrWhiteSpace(fit.Explanation) ? "Monitoring fit signals." : fit.Explanation;
+
+        var ctrl = fit.Controller;
+        var lev = ctrl?.Levers;
+        string lrStr = FormatLearningRate(lev?.Lr ?? ts.LearningRate);
+        string wdStr = (lev?.Wd ?? ts.WeightDecay) is double wd ? wd.ToString("0.###", CultureInfo.InvariantCulture) : "—";
+        string stepsStr = (lev?.RoundSteps ?? ts.RoundSteps) is int rs ? rs.ToString(CultureInfo.InvariantCulture) : "—";
+        string reuseStr = (lev?.ReuseFraction ?? ts.ReuseFraction) is double rf ? $"{rf * 100:0}%" : "—";
+        string modeStr = string.IsNullOrWhiteSpace(ctrl?.Mode) ? "act" : ctrl!.Mode;
+        string phaseStr = ctrl == null ? "idle" : ctrl.Phase switch
+        {
+            "trial" => $"trial {ctrl.TrialProgress ?? ""}".Trim(),
+            "cooldown" => $"cooldown ({ctrl.CooldownLeft} rd)",
+            _ => "idle"
+        };
+        FitLeversText.Text = $"LR {lrStr} • WD {wdStr} • Steps {stepsStr} • Reuse {reuseStr} • {modeStr}/{phaseStr}";
+
+        if (ctrl?.LastEvent != null && !string.IsNullOrWhiteSpace(ctrl.LastEvent.Label))
+        {
+            FitLastCorrectionText.Text = $"Last action: {ctrl.LastEvent.Label}";
+            FitLastCorrectionText.Foreground = string.Equals(ctrl.LastEvent.Kind, "revert", StringComparison.OrdinalIgnoreCase)
+                ? (Brush)FindResource("FitOverfit")
+                : (Brush)FindResource("TextPrimary");
+        }
+        else
+        {
+            FitLastCorrectionText.Text = $"Auto-controller ({phaseStr}) — no corrections triggered yet.";
+            FitLastCorrectionText.Foreground = (Brush)FindResource("TextSecondary");
+        }
+    }
+
     private void RenderRunDetails(TrainingStatus ts, string tState)
     {
         string baseModel = string.IsNullOrWhiteSpace(ts.BaseModelLabel) ? "—" : ts.BaseModelLabel;
@@ -396,7 +476,12 @@ public partial class LocalTrainingView : UserControl
             : " @" + (ts.ActiveModelDigest.Replace("sha256:", "") is { Length: > 10 } ds ? ds[..10] : ts.ActiveModelDigest);
         string syncDetail = $"{activeVer}{shortDigest}";
 
-        string fp = $"{tState}|{baseModel}|{loraCfg}|{datasetStr}|{candidateVer}|{syncDetail}|{contModeStr}|{testLossDetail}|{storageDetail}|{baseScoreStr}|{lastScoreStr}|{baseIntelVal}|{curIntelVal}|{intelPillars}|{lastResult}";
+        string fitSummary = ts.Fit != null
+            ? $"{LossHistoryStore.FormatFitLabel(ts.Fit.State, ts.Fit.Subtype)} ({(int)Math.Round(ts.Fit.Confidence * 100)}%)"
+            : "—";
+        string ctrlSummary = ts.Fit?.Controller?.LastEvent?.Label
+            ?? (ts.Fit?.Controller != null ? $"{ts.Fit.Controller.Mode} • {ts.Fit.Controller.Phase}" : "—");
+        string fp = $"{tState}|{baseModel}|{loraCfg}|{datasetStr}|{candidateVer}|{syncDetail}|{contModeStr}|{testLossDetail}|{storageDetail}|{baseScoreStr}|{lastScoreStr}|{baseIntelVal}|{curIntelVal}|{intelPillars}|{fitSummary}|{ctrlSummary}|{lastResult}";
         if (fp == _lastRunDetailsFingerprint && RunDetailsPanel.Children.Count > 0) return;
         _lastRunDetailsFingerprint = fp;
 
@@ -447,6 +532,8 @@ public partial class LocalTrainingView : UserControl
         AddDetailRow("LoRA Config", loraCfg, loraCfg == "—" ? textSecondary : textPrimary, true);
         AddDetailRow("Streaming & Test", ts.TestRows > 0 ? $"{datasetStr} • {ts.TestRows} frozen test" : datasetStr, datasetStr == "—" && ts.TestRows == 0 ? textSecondary : textPrimary, true);
         AddDetailRow("Testing Loss", testLossDetail, ts.TestingLoss.HasValue ? accentCyan : textSecondary, true);
+        AddDetailRow("Fit Verdict", fitSummary, ts.Fit != null ? (Brush)FindResource(ts.Fit.State.ToLowerInvariant() switch { "healthy" => "FitHealthy", "overfitting" => "FitOverfit", "underfitting" => "FitUnderfit", "plateau" => "FitPlateau", _ => "FitWarming" }) : textSecondary, true);
+        AddDetailRow("Auto-Controller", ctrlSummary, ctrlSummary == "—" ? textSecondary : textPrimary, true);
         AddDetailRow("Candidate Version", candidateVer, candidateVer == "—" ? textSecondary : accentPurple, true);
         AddDetailRow("Local-Aide Sync", syncDetail, activeVer == "base" ? accentBlue : accentGreen, true);
         AddDetailRow("Storage & Ollama", storageDetail, accentBlue, true);

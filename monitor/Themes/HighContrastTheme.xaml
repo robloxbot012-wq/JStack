@@ -29,6 +29,11 @@
     <SolidColorBrush x:Key="SignalGitHub" Color="{DynamicResource {x:Static SystemColors.HotTrackColorKey}}"/>
     <SolidColorBrush x:Key="SignalWarning" Color="{DynamicResource {x:Static SystemColors.HotTrackColorKey}}"/>
     <SolidColorBrush x:Key="SignalDanger" Color="{DynamicResource {x:Static SystemColors.HighlightColorKey}}"/>
+    <SolidColorBrush x:Key="FitHealthy" Color="{DynamicResource {x:Static SystemColors.HotTrackColorKey}}"/>
+    <SolidColorBrush x:Key="FitOverfit" Color="{DynamicResource {x:Static SystemColors.HighlightColorKey}}"/>
+    <SolidColorBrush x:Key="FitUnderfit" Color="{DynamicResource {x:Static SystemColors.HotTrackColorKey}}"/>
+    <SolidColorBrush x:Key="FitPlateau" Color="{DynamicResource {x:Static SystemColors.HighlightColorKey}}"/>
+    <SolidColorBrush x:Key="FitWarming" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}"/>
 
     <SolidColorBrush x:Key="TintLocalBg" Color="{DynamicResource {x:Static SystemColors.ControlColorKey}}"/>
     <SolidColorBrush x:Key="TintBlueBg" Color="{DynamicResource {x:Static SystemColors.ControlColorKey}}"/>
