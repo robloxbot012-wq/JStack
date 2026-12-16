@@ -16,11 +16,25 @@ namespace LocalAideMonitor.Services;
 public sealed class StatsPoller : IDisposable
 {
     private readonly TelemetryStore _localStore;
+    private readonly LossHistoryStore _lossHistory = new(isServerHost: false);
     private readonly HttpClient _http;
     private readonly HttpClient _syncHttp;
     private readonly CancellationTokenSource _cts = new();
     private LanStatsServer? _hostServer;
-    private readonly string[] _remoteHosts = { "192.168.137.1", "192.168.1.29" };
+    private DateTime _lastLossSyncUtc = DateTime.MinValue;
+    private readonly string[] _remoteHosts = { "192.168.137.1", "192.168.1.29", "100.68.207.44" };
+    private static readonly string PrefsPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        "local-aide", "state", "monitor-prefs.json");
+    private static readonly string ClientActiveModelPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        "local-aide", "state", "active-model.json");
+    private static readonly string ClientCacheDir = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        "local-aide", "state", "cache");
+    private static readonly object PrefsLock = new();
+    private static bool? _cachedPersistedContinuous;
+    private static string _lastSyncedModelDigest = "";
     private readonly string _localTelemetryPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         "local-aide", "state", "telemetry.jsonl");
@@ -40,7 +54,44 @@ public sealed class StatsPoller : IDisposable
 
     public event Action<StatsSnapshot>? SnapshotUpdated;
     public bool IsServerHostMode => _hostServer != null;
+    public LossHistoryStore LossHistory => _hostServer?.LossHistory ?? _lossHistory;
     public StatsSnapshot Latest { get; private set; } = new();
+
+    public async Task<SavedLossHistory> SyncLossHistoryAsync()
+    {
+        if (_hostServer != null)
+            return _hostServer.LossHistory.GetSnapshot();
+
+        foreach (var host in _remoteHosts)
+        {
+            try
+            {
+                var json = await _syncHttp.GetStringAsync($"http://{host}:11435/train/loss-history");
+                var remote = JsonSerializer.Deserialize<SavedLossHistory>(json);
+                if (remote != null)
+                {
+                    _lossHistory.MergeFromRemote(remote);
+                    _lastLossSyncUtc = DateTime.UtcNow;
+                    break;
+                }
+            }
+            catch { }
+        }
+        return _lossHistory.GetSnapshot();
+    }
+
+    public bool TryLocalHostTrainAction(bool start, bool forceStop, out string error)
+    {
+        error = "";
+        if (_hostServer == null) return false;
+        var (status, body) = start
+            ? _hostServer.HandleTrainStart()
+            : _hostServer.HandleTrainStop(forceStop);
+        if (status.StartsWith("200", StringComparison.Ordinal) || status.StartsWith("409", StringComparison.Ordinal))
+            return true;
+        error = $"{status}: {body}";
+        return false;
+    }
 
     public StatsPoller(TelemetryStore localStore)
     {
@@ -105,10 +156,103 @@ public sealed class StatsPoller : IDisposable
         });
     }
 
+    public static bool LoadPersistedContinuousMode()
+    {
+        lock (PrefsLock)
+        {
+            if (_cachedPersistedContinuous.HasValue) return _cachedPersistedContinuous.Value;
+            try
+            {
+                if (File.Exists(PrefsPath))
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllText(PrefsPath, Encoding.UTF8));
+                    if (doc.RootElement.TryGetProperty("continuousEnabled", out var ce)
+                        && (ce.ValueKind == JsonValueKind.True || ce.ValueKind == JsonValueKind.False))
+                    {
+                        _cachedPersistedContinuous = ce.GetBoolean();
+                        return _cachedPersistedContinuous.Value;
+                    }
+                }
+            }
+            catch { }
+            _cachedPersistedContinuous = false;
+            return false;
+        }
+    }
+
+    public static void SavePersistedContinuousMode(bool enabled)
+    {
+        lock (PrefsLock)
+        {
+            if (_cachedPersistedContinuous.HasValue && _cachedPersistedContinuous.Value == enabled) return;
+            _cachedPersistedContinuous = enabled;
+            try
+            {
+                var dir = Path.GetDirectoryName(PrefsPath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                var json = JsonSerializer.Serialize(new
+                {
+                    continuousEnabled = enabled,
+                    updatedUtc = DateTimeOffset.UtcNow.ToString("o")
+                });
+                var tmp = PrefsPath + ".tmp";
+                File.WriteAllText(tmp, json, new UTF8Encoding(false));
+                File.Move(tmp, PrefsPath, overwrite: true);
+            }
+            catch { }
+        }
+    }
+
+    private static void SyncActiveModelCacheIfChanged(TrainingStatus? ts)
+    {
+        if (ts == null) return;
+        var digest = (ts.ActiveModelDigest ?? "").Trim();
+        if (string.IsNullOrEmpty(digest)) return;
+        if (string.Equals(_lastSyncedModelDigest, digest, StringComparison.Ordinal)) return;
+
+        try
+        {
+            string existing = "";
+            if (File.Exists(ClientActiveModelPath))
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(ClientActiveModelPath, Encoding.UTF8));
+                if (doc.RootElement.TryGetProperty("digest", out var d) && d.ValueKind == JsonValueKind.String)
+                    existing = (d.GetString() ?? "").Trim();
+            }
+            _lastSyncedModelDigest = digest;
+            if (string.Equals(existing, digest, StringComparison.Ordinal)) return;
+
+            var dir = Path.GetDirectoryName(ClientActiveModelPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var payload = JsonSerializer.Serialize(new
+            {
+                model = "qwen4-35b-a3b:iq4xs",
+                version = string.IsNullOrWhiteSpace(ts.ActiveVersion) ? "base" : ts.ActiveVersion,
+                digest,
+                syncedUtc = DateTimeOffset.UtcNow.ToString("o")
+            }, new JsonSerializerOptions { WriteIndented = true });
+            var tmp = ClientActiveModelPath + ".tmp";
+            File.WriteAllText(tmp, payload, new UTF8Encoding(false));
+            File.Move(tmp, ClientActiveModelPath, overwrite: true);
+
+            if (Directory.Exists(ClientCacheDir))
+            {
+                foreach (var file in Directory.GetFiles(ClientCacheDir))
+                {
+                    try { File.Delete(file); } catch { }
+                }
+            }
+        }
+        catch { }
+    }
+
     private void TryPromoteToHostMode()
     {
         if (_hostServer != null) return;
-        if (CheckPort("127.0.0.1", 11434, 250))
+        bool isServerPc = CheckPort("127.0.0.1", 11434, 250)
+                          || File.Exists(@"A:\qwen4-lora\run-training.ps1")
+                          || Directory.Exists(@"A:\qwen4-lora\state");
+        if (isServerPc)
         {
             try
             {
@@ -138,6 +282,16 @@ public sealed class StatsPoller : IDisposable
             else
             {
                 snap = await FetchFromServerPcOrFallbackAsync();
+                if ((snap.Source ?? "").StartsWith("serverpc", StringComparison.OrdinalIgnoreCase))
+                {
+                    SyncActiveModelCacheIfChanged(snap.TrainingStatus);
+                    _lossHistory.IngestTrainingStatus(snap.TrainingStatus);
+                    if ((DateTime.UtcNow - _lastLossSyncUtc).TotalSeconds >= 15)
+                    {
+                        _lastLossSyncUtc = DateTime.UtcNow;
+                        _ = Task.Run(() => SyncLossHistoryAsync());
+                    }
+                }
             }
             Latest = snap;
             SnapshotUpdated?.Invoke(snap);

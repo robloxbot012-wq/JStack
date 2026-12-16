@@ -17,6 +17,7 @@ const LAST_SWARM_FILE = join(STATE_DIR, "last-swarm.txt");
 const LAST_AGENTS_FILE = join(STATE_DIR, "last-agents.txt");
 const AGENTS_DIR = join(STATE_DIR, "agents");
 const RUNNER_SCRIPT = join(__dirname, "local-agent-runner.mjs");
+const CONFIG_PATH = join(ROOT_DIR, "swarm-config.json");
 const USAGE_LOG_FILE = join(STATE_DIR, "usage.log");
 const TELEMETRY_FILE = join(STATE_DIR, "telemetry.jsonl");
 const MAX_SKELETON_BYTES = 2 * 1024 * 1024;
@@ -118,6 +119,47 @@ function recordLocalTool(mode, savedTokens, durationMs, inBytes, outBytes, summa
 
 function defaultWorkspace() {
   return process.env.WORKSPACE_FOLDER || process.env.CURSOR_WORKSPACE || process.cwd();
+}
+
+function loadSwarmConfig() {
+  const candidates = [CONFIG_PATH];
+  const home = process.env.USERPROFILE || process.env.HOME || "";
+  if (home) candidates.push(join(home, "local-aide", "swarm-config.json"));
+  for (const p of candidates) {
+    try {
+      if (existsSync(p)) return JSON.parse(readFileSync(p, "utf8"));
+    } catch {}
+  }
+  return { localAgentsFirst: 4, agent: { maxSteps: 60, maxMinutes: 30 } };
+}
+
+function normalizeMaxSteps(requested, fallback = 60) {
+  const def = Number.isFinite(Number(fallback)) && Number(fallback) > 0 ? Math.round(Number(fallback)) : 60;
+  const raw = Number(requested);
+  const chosen = Number.isFinite(raw) && raw > 0 ? Math.round(raw) : def;
+  return Math.min(100, Math.max(1, chosen));
+}
+
+function formatAgentStatus(st) {
+  if (!st || st.status === "not_found" || st.status === "read_error") return st;
+  const out = {
+    jobId: st.jobId,
+    label: st.label,
+    name: st.name,
+    status: st.status,
+    step: st.step,
+    maxSteps: st.maxSteps,
+    lastAction: st.lastAction,
+    filesChanged: st.filesChanged || [],
+    tokensPerSec: st.tokensPerSec || 0,
+    summary: st.summary || "",
+    error: st.error || "",
+  };
+  if (st.lastToolError) out.lastToolError = st.lastToolError;
+  if (Array.isArray(st.recentActions) && st.recentActions.length > 0) {
+    out.recentActions = st.recentActions.slice(-6);
+  }
+  return out;
 }
 
 function extractSkeleton(filePath, maxLines = 120) {
@@ -330,14 +372,14 @@ const TOOLS = [
   {
     name: "local_swarm",
     description:
-      "Quick one-shot parallel prompts: Runs up to 3 parallel qwen4-35b-a3b:iq4xs text prompts on ServerPC (no file/command tools). For real /swarm subagents that read/edit files and unlock cloud workers, use local_agent_start instead.",
+      "Quick one-shot parallel prompts: Runs up to 4 parallel qwen4-35b-a3b:iq4xs text prompts on ServerPC (no file/command tools). For real /swarm subagents that read/edit files and unlock cloud workers, use local_agent_start instead.",
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: "object",
       properties: {
         tasks: {
           type: "array",
-          description: "List of worker tasks (runs up to 3 concurrently on qwen4-35b-a3b:iq4xs).",
+          description: "List of worker tasks (runs up to 4 concurrently on qwen4-35b-a3b:iq4xs).",
           items: {
             type: "object",
             properties: {
@@ -374,7 +416,7 @@ const TOOLS = [
                 description: "Workspace-relative file paths or globs this agent is permitted to write/edit.",
               },
               workspace: { type: "string", description: "Absolute path to the workspace root." },
-              maxSteps: { type: "number", description: "Optional step cap (default from swarm-config.json, 30)." },
+              maxSteps: { type: "number", description: "Optional step cap (default from swarm-config.json, 60; clamped to 1..100)." },
             },
             required: ["prompt"],
           },
@@ -510,7 +552,9 @@ rl.on("line", async (line) => {
           });
           return;
         }
-        const MAX_LOCAL_SLOTS = 4;
+        const swarmCfg = loadSwarmConfig();
+        const MAX_LOCAL_SLOTS = Math.max(1, Math.min(8, Number(swarmCfg?.localAgentsFirst || 4)));
+        const defaultMaxSteps = swarmCfg?.agent?.maxSteps || 60;
         const tasks = Array.isArray(a.tasks) ? a.tasks.slice(0, MAX_LOCAL_SLOTS) : [];
         if (tasks.length === 0) {
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "local_agent_start: empty tasks array" }], isError: true } });
@@ -522,22 +566,25 @@ rl.on("line", async (line) => {
           const t = tasks[i] || {};
           const jobId = `la-${Date.now().toString(36)}-${i + 1}-${Math.random().toString(16).slice(2, 6)}`;
           const label = `local-${i + 1}`;
-          const ws = String(t.workspace || defaultWorkspace());
-          const owns = Array.isArray(t.owns) ? t.owns.map(String).filter(Boolean) : [];
+          const ws = String(t.workspace || defaultWorkspace()).trim() || defaultWorkspace();
+          const owns = Array.isArray(t.owns) ? t.owns.map((x) => String(x || "").trim()).filter(Boolean) : [];
+          const maxSteps = normalizeMaxSteps(t.maxSteps, defaultMaxSteps);
           const initState = {
             jobId,
             label,
             name: String(t.name || label),
-            prompt: String(t.prompt || ""),
+            prompt: String(t.prompt || "").trim(),
             owns,
             workspace: ws,
-            maxSteps: t.maxSteps ? Number(t.maxSteps) : undefined,
+            maxSteps,
             status: "queued",
             step: 0,
             lastAction: "queued",
+            recentActions: [],
             filesChanged: [],
             summary: "",
             error: "",
+            lastToolError: "",
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
           };
@@ -549,7 +596,7 @@ rl.on("line", async (line) => {
             windowsHide: true,
           });
           child.unref();
-          launched.push({ jobId, label, name: initState.name, owns, workspace: ws });
+          launched.push({ jobId, label, name: initState.name, owns, workspace: ws, maxSteps });
         }
         try {
           const now = new Date().toISOString();
@@ -599,19 +646,7 @@ rl.on("line", async (line) => {
           if (!existsSync(fp)) return { jobId: jid, status: "not_found" };
           try {
             const st = JSON.parse(readFileSync(fp, "utf8"));
-            return {
-              jobId: st.jobId,
-              label: st.label,
-              name: st.name,
-              status: st.status,
-              step: st.step,
-              maxSteps: st.maxSteps,
-              lastAction: st.lastAction,
-              filesChanged: st.filesChanged || [],
-              tokensPerSec: st.tokensPerSec || 0,
-              summary: st.summary || "",
-              error: st.error || "",
-            };
+            return formatAgentStatus(st);
           } catch (e) {
             return { jobId: jid, status: "read_error", error: e.message };
           }
@@ -657,19 +692,7 @@ rl.on("line", async (line) => {
           await new Promise((r) => setTimeout(r, 400));
           cur = readAll();
         }
-        const out = cur.map((st) => ({
-          jobId: st.jobId,
-          label: st.label,
-          name: st.name,
-          status: st.status,
-          step: st.step,
-          maxSteps: st.maxSteps,
-          lastAction: st.lastAction,
-          filesChanged: st.filesChanged || [],
-          tokensPerSec: st.tokensPerSec || 0,
-          summary: st.summary || "",
-          error: st.error || "",
-        }));
+        const out = cur.map(formatAgentStatus);
         const activeCount = out.filter(isActive).length;
         const newlyCompleted = out.filter((s) => !isActive(s)).map((s) => s.jobId);
         const freeSlots = Math.max(0, MAX_LOCAL_SLOTS - activeCount);

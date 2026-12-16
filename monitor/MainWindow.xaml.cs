@@ -20,14 +20,18 @@ public partial class MainWindow : Window
 {
     private readonly StatsPoller _poller;
     private StatsSnapshot _lastSnap = new();
+    private LossHistoryWindow? _lossHistoryWindow;
     private static readonly HttpClient _trainHttp = new() { Timeout = TimeSpan.FromSeconds(5) };
     private bool _trainRequestInFlight;
 
     // View toggle & auto-switch state
     private bool _isTrainingView;
+    private bool _isLossGraphView;
     private bool _wasTrainingActive;
+    private string _lastAutoExportedDigest = "";
     private string _lastTrainingRunId = "";
     private bool _userOverrodeToInference;
+    private bool _persistedContinuous;
     private double _lastProgressPct;
     private string _lastProgressState = "idle";
     private string _lastLogFingerprint = "";
@@ -99,6 +103,17 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         _poller = poller;
+        EmbeddedLossView.AttachPoller(_poller);
+        EmbeddedLossView.PopOutRequested += OpenPopOutLossGraph;
+        _persistedContinuous = StatsPoller.LoadPersistedContinuousMode();
+        if (_persistedContinuous)
+        {
+            _isTrainingView = true;
+            TrainNowButton.Content = "Stop Training";
+            TrainNowButton.Background = new SolidColorBrush(Color.FromRgb(61, 29, 32));
+            TrainNowButton.BorderBrush = (Brush)FindResource("AccentRed");
+            TrainNowButton.Foreground = (Brush)FindResource("AccentRed");
+        }
         ApplyViewMode();
         _poller.SnapshotUpdated += snap => Dispatcher.BeginInvoke(new Action(() => RenderSnapshot(snap)));
     }
@@ -114,6 +129,28 @@ public partial class MainWindow : Window
         (System.Windows.Application.Current as App)?.ToggleMiniBar();
     }
 
+    private void OpenSavedLossGraphButton_Click(object sender, RoutedEventArgs e) => OpenPopOutLossGraph();
+
+    private void OpenPopOutLossGraph()
+    {
+        if (_lossHistoryWindow == null || !_lossHistoryWindow.IsLoaded)
+        {
+            _lossHistoryWindow = new LossHistoryWindow(_poller)
+            {
+                Owner = this
+            };
+            _lossHistoryWindow.Closed += (_, _) => _lossHistoryWindow = null;
+            _lossHistoryWindow.Show();
+        }
+        else
+        {
+            if (_lossHistoryWindow.WindowState == WindowState.Minimized)
+                _lossHistoryWindow.WindowState = WindowState.Normal;
+            _lossHistoryWindow.Activate();
+            _lossHistoryWindow.NotifyLiveUpdate();
+        }
+    }
+
     private async void RefreshButton_Click(object sender, RoutedEventArgs e)
     {
         await _poller.PollOnceAsync();
@@ -122,6 +159,7 @@ public partial class MainWindow : Window
     private void InferenceViewButton_Click(object sender, RoutedEventArgs e)
     {
         _isTrainingView = false;
+        _isLossGraphView = false;
         var tState = (_lastSnap.TrainingStatus?.State ?? "idle").Trim().ToLowerInvariant();
         if (tState == "running" || tState == "evaluating")
         {
@@ -134,38 +172,41 @@ public partial class MainWindow : Window
     private void TrainingViewButton_Click(object sender, RoutedEventArgs e)
     {
         _isTrainingView = true;
+        _isLossGraphView = false;
         _userOverrodeToInference = false;
         ApplyViewMode();
         RenderTrainingDashboard(_lastSnap);
         DrawAllCharts(_lastSnap);
     }
 
+    private void LossGraphViewButton_Click(object sender, RoutedEventArgs e)
+    {
+        _isLossGraphView = true;
+        _isTrainingView = false;
+        ApplyViewMode();
+        EmbeddedLossView.RenderFromStore();
+        _ = EmbeddedLossView.RefreshFromServerAsync();
+    }
+
     private void ApplyViewMode()
     {
-        InferenceGrid.Visibility = _isTrainingView ? Visibility.Collapsed : Visibility.Visible;
-        TrainingGrid.Visibility = _isTrainingView ? Visibility.Visible : Visibility.Collapsed;
+        InferenceGrid.Visibility = (!_isTrainingView && !_isLossGraphView) ? Visibility.Visible : Visibility.Collapsed;
+        TrainingGrid.Visibility = (_isTrainingView && !_isLossGraphView) ? Visibility.Visible : Visibility.Collapsed;
+        LossGraphGrid.Visibility = _isLossGraphView ? Visibility.Visible : Visibility.Collapsed;
 
         var textPrimary = (Brush)FindResource("TextPrimary");
         var textSecondary = (Brush)FindResource("TextSecondary");
 
-        if (_isTrainingView)
+        void StyleTab(Button btn, bool active)
         {
-            TrainingViewButton.Background = SegActiveBg;
-            TrainingViewButton.BorderBrush = SegActiveBorder;
-            TrainingViewButton.Foreground = textPrimary;
-            InferenceViewButton.Background = Brushes.Transparent;
-            InferenceViewButton.BorderBrush = Brushes.Transparent;
-            InferenceViewButton.Foreground = textSecondary;
+            btn.Background = active ? SegActiveBg : Brushes.Transparent;
+            btn.BorderBrush = active ? SegActiveBorder : Brushes.Transparent;
+            btn.Foreground = active ? textPrimary : textSecondary;
         }
-        else
-        {
-            InferenceViewButton.Background = SegActiveBg;
-            InferenceViewButton.BorderBrush = SegActiveBorder;
-            InferenceViewButton.Foreground = textPrimary;
-            TrainingViewButton.Background = Brushes.Transparent;
-            TrainingViewButton.BorderBrush = Brushes.Transparent;
-            TrainingViewButton.Foreground = textSecondary;
-        }
+
+        StyleTab(InferenceViewButton, !_isTrainingView && !_isLossGraphView);
+        StyleTab(TrainingViewButton, _isTrainingView && !_isLossGraphView);
+        StyleTab(LossGraphViewButton, _isLossGraphView);
 
         var tState = (_lastSnap.TrainingStatus?.State ?? "idle").Trim().ToLowerInvariant();
         bool isActive = tState == "running" || tState == "evaluating";
@@ -183,43 +224,87 @@ public partial class MainWindow : Window
         TrainNowButton.IsEnabled = false;
         try
         {
-            var state = (_lastSnap.TrainingStatus?.State ?? "idle").Trim().ToLowerInvariant();
+            var ts = _lastSnap.TrainingStatus;
+            var state = (ts?.State ?? "idle").Trim().ToLowerInvariant();
+            bool monitorConnected = _poller.IsServerHostMode
+                || (_lastSnap.Source ?? "").StartsWith("serverpc", StringComparison.OrdinalIgnoreCase);
             bool isRunning = state == "running" || state == "evaluating";
-            string endpoint = isRunning ? "/train/stop" : "/train/start";
-            if (!isRunning)
+            bool isContinuousArmed = ts?.ContinuousEnabled == true || (!monitorConnected && _persistedContinuous);
+            bool isFinalizing = ts?.StopRequested == true && isRunning;
+
+            string endpoint;
+            bool startingNew = false;
+            bool nextPersisted = _persistedContinuous;
+
+            if (isFinalizing)
             {
+                endpoint = "/train/stop?force=1";
+                nextPersisted = false;
+            }
+            else if (isContinuousArmed || isRunning)
+            {
+                endpoint = "/train/stop";
+                nextPersisted = false;
+            }
+            else
+            {
+                endpoint = "/train/start";
+                startingNew = true;
+                nextPersisted = true;
                 _userOverrodeToInference = false;
             }
 
+            _persistedContinuous = nextPersisted;
+            StatsPoller.SavePersistedContinuousMode(nextPersisted);
+
             var hosts = ResolveTargetHosts();
             string? lastError = null;
-            bool startedOk = false;
+            bool anyOk = false;
 
-            foreach (var host in hosts)
+            if (_poller.IsServerHostMode)
             {
-                try
+                if (_poller.TryLocalHostTrainAction(startingNew, isFinalizing, out var localErr))
                 {
-                    using var req = new HttpRequestMessage(HttpMethod.Post, $"http://{host}:11435{endpoint}");
-                    using var resp = await _trainHttp.SendAsync(req);
-                    if (resp.IsSuccessStatusCode || (int)resp.StatusCode == 409)
-                    {
-                        lastError = null;
-                        if (!isRunning && resp.IsSuccessStatusCode) startedOk = true;
-                        break;
-                    }
-                    lastError = $"HTTP {(int)resp.StatusCode}";
+                    anyOk = true;
                 }
-                catch (Exception ex)
+                else
                 {
-                    lastError = ex.Message;
+                    lastError = localErr;
+                }
+            }
+            else
+            {
+                foreach (var host in hosts)
+                {
+                    try
+                    {
+                        using var req = new HttpRequestMessage(HttpMethod.Post, $"http://{host}:11435{endpoint}");
+                        using var resp = await _trainHttp.SendAsync(req);
+                        if (resp.IsSuccessStatusCode || (int)resp.StatusCode == 409)
+                        {
+                            lastError = null;
+                            anyOk = true;
+                            break;
+                        }
+                        lastError = $"HTTP {(int)resp.StatusCode}";
+                    }
+                    catch (Exception ex)
+                    {
+                        lastError = ex.Message;
+                    }
                 }
             }
 
-            if (lastError != null)
+            if (lastError != null && !anyOk)
             {
+                if (startingNew)
+                {
+                    _persistedContinuous = false;
+                    StatsPoller.SavePersistedContinuousMode(false);
+                }
                 TrainNowButton.ToolTip = $"Request failed: {lastError}";
             }
-            else if (startedOk)
+            else if (startingNew && anyOk)
             {
                 _isTrainingView = true;
                 ApplyViewMode();
@@ -253,6 +338,7 @@ public partial class MainWindow : Window
 
         if (!hosts.Contains("192.168.137.1")) hosts.Add("192.168.137.1");
         if (!hosts.Contains("192.168.1.29")) hosts.Add("192.168.1.29");
+        if (!hosts.Contains("100.68.207.44")) hosts.Add("100.68.207.44");
         return hosts;
     }
 
@@ -264,7 +350,33 @@ public partial class MainWindow : Window
         var lastResult = ts?.LastResult ?? "";
         var scoreStr = ts?.LastScore.HasValue == true ? $"{ts.LastScore.Value:0.##}" : "—";
 
-        if (state == "running" || state == "evaluating")
+        bool monitorConnected = _poller.IsServerHostMode
+            || (_lastSnap.Source ?? "").StartsWith("serverpc", StringComparison.OrdinalIgnoreCase);
+
+        if (monitorConnected && ts != null)
+        {
+            _persistedContinuous = ts.ContinuousEnabled;
+            StatsPoller.SavePersistedContinuousMode(ts.ContinuousEnabled);
+        }
+
+        bool isRunning = state == "running" || state == "evaluating";
+        bool continuousArmed = (ts?.ContinuousEnabled == true) || (!monitorConnected && _persistedContinuous);
+        bool isFinalizing = (ts?.StopRequested == true) && isRunning;
+
+        if (isFinalizing)
+        {
+            TrainNowButton.Content = "Finalizing... (Force Stop)";
+            TrainNowButton.Background = new SolidColorBrush(Color.FromRgb(59, 46, 17));
+            TrainNowButton.BorderBrush = (Brush)FindResource("AccentAmber");
+            TrainNowButton.Foreground = (Brush)FindResource("AccentAmber");
+
+            TrainingStagePill.Visibility = Visibility.Visible;
+            TrainingStagePill.Background = new SolidColorBrush(Color.FromRgb(59, 46, 17));
+            TrainingStageDot.Fill = (Brush)FindResource("AccentAmber");
+            TrainingStageLabel.Foreground = (Brush)FindResource("AccentAmber");
+            TrainingStageLabel.Text = "Finalizing & Promoting...";
+        }
+        else if (continuousArmed || isRunning)
         {
             TrainNowButton.Content = "Stop Training";
             TrainNowButton.Background = new SolidColorBrush(Color.FromRgb(61, 29, 32));
@@ -272,7 +384,7 @@ public partial class MainWindow : Window
             TrainNowButton.Foreground = (Brush)FindResource("AccentRed");
 
             TrainingStagePill.Visibility = Visibility.Visible;
-            TrainingStageLabel.Text = FormatTrainingStage(stage, state);
+            TrainingStageLabel.Text = isRunning ? FormatTrainingStage(stage, state) : "Continuous Armed (Resuming...)";
             if (state == "evaluating")
             {
                 TrainingStagePill.Background = new SolidColorBrush(Color.FromRgb(46, 32, 64));
@@ -288,7 +400,7 @@ public partial class MainWindow : Window
         }
         else if (state == "promoted")
         {
-            TrainNowButton.Content = "Promoted";
+            TrainNowButton.Content = "Train Now";
             TrainNowButton.Background = new SolidColorBrush(Color.FromRgb(27, 58, 38));
             TrainNowButton.BorderBrush = (Brush)FindResource("AccentGreen");
             TrainNowButton.Foreground = (Brush)FindResource("AccentGreen");
@@ -368,6 +480,29 @@ public partial class MainWindow : Window
     private void RenderSnapshot(StatsSnapshot s)
     {
         _lastSnap = s;
+        EmbeddedLossView.NotifyLiveUpdate();
+        _lossHistoryWindow?.NotifyLiveUpdate();
+
+        // Auto-save a crisp PNG snapshot whenever a newly promoted model digest is detected
+        var promoDigest = (s.TrainingStatus?.ActiveModelDigest ?? "").Trim();
+        if (!string.IsNullOrEmpty(promoDigest))
+        {
+            if (string.IsNullOrEmpty(_lastAutoExportedDigest))
+            {
+                _lastAutoExportedDigest = promoDigest;
+            }
+            else if (!string.Equals(_lastAutoExportedDigest, promoDigest, StringComparison.Ordinal))
+            {
+                _lastAutoExportedDigest = promoDigest;
+                string verTag = string.IsNullOrWhiteSpace(s.TrainingStatus?.ActiveVersion)
+                    ? "promoted"
+                    : s.TrainingStatus!.ActiveVersion;
+                if (_lossHistoryWindow != null && _lossHistoryWindow.IsVisible)
+                    _lossHistoryWindow.ExportPng(verTag);
+                else if (EmbeddedLossView.IsVisible)
+                    EmbeddedLossView.ExportPngToFile(verTag);
+            }
+        }
 
         // Auto-switch view when training enters active state (respecting manual Inference override per run)
         var ts = s.TrainingStatus ?? new TrainingStatus();
@@ -436,7 +571,7 @@ public partial class MainWindow : Window
         double lastJobTps = s.RecentJobs.FirstOrDefault(r => r.TokensPerSec > 0.1)?.TokensPerSec ?? 0;
         SetText(KpiTpsSub, $"Last {lastJobTps:0.0} • Avg {s.AvgTps:0.0} • Peak {s.PeakTps:0.0}");
         SetText(KpiSlots, $"{s.ActiveSlots} / {s.MaxSlots}");
-        SetText(KpiModelSub, s.LoadedModels.FirstOrDefault()?.Name ?? "qwen4-35b-a3b:iq4xs");
+        SetText(KpiModelSub, s.LoadedModels.FirstOrDefault()?.Name ?? "No model in VRAM");
         SetText(KpiSaved, FormatCount(s.TotalTokensSaved));
         SetText(KpiSavedSub, $"Today: {FormatCount(s.TodayTokensSaved)} • {s.TotalCalls} calls");
 
@@ -498,10 +633,36 @@ public partial class MainWindow : Window
 
         string startLossStr = startLoss.HasValue ? $"{startLoss.Value:0.000}" : "—";
         string bestLossStr = bestLoss.HasValue ? $"{bestLoss.Value:0.000}" : "—";
-        string evalLossStr = ts.EvalLoss.HasValue ? $"{ts.EvalLoss.Value:0.000}" : "—";
-        TrainKpiLossSub.Text = $"Start {startLossStr} → Best {bestLossStr} • Eval {evalLossStr}";
+        TrainKpiLossSub.Text = $"Start {startLossStr} → Best {bestLossStr}";
 
-        // 2. STEP / PROGRESS KPI
+        // 2. TESTING LOSS KPI
+        var testHist = ts.TestingLossHistory ?? new List<double>();
+        double? curTestLoss = ts.TestingLoss ?? (testHist.Count > 0 ? testHist[^1] : ts.LiveTestingLoss);
+        double? refBaseTest = ts.BaseTestingLoss ?? ts.LiveTestingLoss ?? (testHist.Count > 0 ? testHist[0] : null);
+        double? bestTestLoss = ts.BestTestingLoss ?? (testHist.Count > 0 ? testHist.Min() : curTestLoss);
+
+        TrainKpiTestLoss.Text = curTestLoss.HasValue ? $"{curTestLoss.Value:0.000}" : "—";
+        TrainKpiTestLoss.Foreground = curTestLoss.HasValue
+            ? new SolidColorBrush(Color.FromRgb(57, 208, 216))
+            : (Brush)FindResource("TextSecondary");
+
+        if (curTestLoss.HasValue && refBaseTest.HasValue && Math.Abs(curTestLoss.Value - refBaseTest.Value) >= 0.0005)
+        {
+            double diffTest = curTestLoss.Value - refBaseTest.Value;
+            TrainKpiTestLossDelta.Text = diffTest < 0 ? $"↓ {Math.Abs(diffTest):0.000}" : $"↑ +{diffTest:0.000}";
+            TrainKpiTestLossDelta.Foreground = (Brush)FindResource(diffTest < 0 ? "AccentGreen" : "AccentRed");
+        }
+        else
+        {
+            TrainKpiTestLossDelta.Text = "";
+        }
+
+        string baseTestStr = refBaseTest.HasValue ? $"{refBaseTest.Value:0.000}" : "—";
+        string bestTestStr = bestTestLoss.HasValue ? $"{bestTestLoss.Value:0.000}" : "—";
+        string testRowsStr = ts.TestRows > 0 ? $"{ts.TestRows} tests" : "frozen test";
+        TrainKpiTestLossSub.Text = $"Base {baseTestStr} → Best {bestTestStr} • {testRowsStr}";
+
+        // 3. ROUND & STEP KPI
         double pct = Math.Clamp(ts.ProgressPct, 0, 100);
         if (pct <= 0.01 && ts.DownloadTotalGb > 0 && ts.Step == 0)
         {
@@ -511,7 +672,7 @@ public partial class MainWindow : Window
         {
             pct = Math.Clamp(ts.Step * 100.0 / ts.TotalSteps, 0, 100);
         }
-        else if (pct <= 0.01 && (tState == "promoted" || tState == "completed"))
+        else if (pct <= 0.01 && (tState == "promoted" || tState == "completed" || tState == "done"))
         {
             pct = 100.0;
         }
@@ -519,6 +680,11 @@ public partial class MainWindow : Window
         if (ts.DownloadTotalGb > 0 && ts.Step == 0)
         {
             TrainKpiStep.Text = $"{ts.DownloadGb:0.0} / {ts.DownloadTotalGb:0.0} GB";
+            TrainKpiStep.Foreground = (Brush)FindResource("AccentBlue");
+        }
+        else if (ts.Round > 0 && ts.TotalSteps > 0)
+        {
+            TrainKpiStep.Text = $"R{ts.Round} • {ts.Step}/{ts.TotalSteps}";
             TrainKpiStep.Foreground = (Brush)FindResource("AccentBlue");
         }
         else if (ts.TotalSteps > 0)
@@ -533,15 +699,12 @@ public partial class MainWindow : Window
         }
         else
         {
-            TrainKpiStep.Text = "—";
-            TrainKpiStep.Foreground = (Brush)FindResource("TextSecondary");
+            TrainKpiStep.Text = ts.Round > 0 ? $"Round {ts.Round}" : "—";
+            TrainKpiStep.Foreground = (Brush)FindResource(ts.Round > 0 ? "AccentBlue" : "TextSecondary");
         }
 
-        string epochStr = ts.TotalEpochs > 0
-            ? $"{ts.Epoch:0.00}/{ts.TotalEpochs:0.#}"
-            : (ts.Epoch > 0 ? $"{ts.Epoch:0.00}" : "—");
         string etaStr = FormatDuration(ts.EtaSec);
-        TrainKpiStepSub.Text = $"Epoch {epochStr} • {pct:0.#}% • ETA {etaStr}";
+        TrainKpiStepSub.Text = $"Promoted {ts.PromotedCount} • {pct:0.#}% • ETA {etaStr}";
 
         // 3. TRAIN SPEED & LR KPI
         if (ts.TrainTokensPerSec > 0.05)
@@ -609,7 +772,8 @@ public partial class MainWindow : Window
 
         // Chart headers
         string nowLossStr = curLoss.HasValue ? $"{curLoss.Value:0.000}" : "—";
-        TrainLossChartLabel.Text = $"Now {nowLossStr} • Best {bestLossStr}";
+        string nowTestStr = curTestLoss.HasValue ? $"{curTestLoss.Value:0.000}" : "—";
+        TrainLossChartLabel.Text = $"Train {nowLossStr} • Test {nowTestStr} (Best {bestTestStr})";
         TrainGpuChartLabel.Text = $"GPU {(s.Gpu.Available ? s.Gpu.UtilizationPct : 0)}% • VRAM {vramPct:0.0}%";
 
         // Row 3: TRAINING PIPELINE Card
@@ -819,8 +983,20 @@ public partial class MainWindow : Window
             ? $"Code {ts.IntelligenceBreakdown.Coding:0} • Work {ts.IntelligenceBreakdown.KnowledgeWork:0} • Sci {ts.IntelligenceBreakdown.Science:0} • Gen {ts.IntelligenceBreakdown.General:0}"
             : "—";
         string lastResult = string.IsNullOrWhiteSpace(ts.LastResult) ? "—" : ts.LastResult.Replace("\r", " ").Replace("\n", " ");
+        string contModeStr = ts.StopRequested
+            ? "Stopping & Finalizing Best..."
+            : (ts.ContinuousEnabled ? $"Armed Across Reboots (Round {ts.Round})" : "Off (Manual)");
+        string testLossDetail = ts.TestingLoss.HasValue
+            ? $"{ts.TestingLoss.Value:0.000} • Best {(ts.BestTestingLoss ?? ts.TestingLoss.Value):0.000} • Live {(ts.LiveTestingLoss ?? ts.BaseTestingLoss ?? ts.TestingLoss.Value):0.000}"
+            : (ts.LiveTestingLoss.HasValue ? $"Live {ts.LiveTestingLoss.Value:0.000}" : "—");
+        string tagsStr = ts.OllamaQwenTags > 0 ? ts.OllamaQwenTags.ToString(CultureInfo.InvariantCulture) : "—";
+        string storageDetail = $"Freed {ts.DiskFreedGb:0.00} GB • Ollama Qwen4 tags: {tagsStr}";
+        string shortDigest = string.IsNullOrWhiteSpace(ts.ActiveModelDigest)
+            ? ""
+            : " @" + (ts.ActiveModelDigest.Replace("sha256:", "") is { Length: > 10 } ds ? ds[..10] : ts.ActiveModelDigest);
+        string syncDetail = $"{activeVer}{shortDigest}";
 
-        string fp = $"{tState}|{baseModel}|{loraCfg}|{datasetStr}|{candidateVer}|{activeVer}|{baseScoreStr}|{lastScoreStr}|{baseIntelVal}|{curIntelVal}|{intelPillars}|{lastResult}";
+        string fp = $"{tState}|{baseModel}|{loraCfg}|{datasetStr}|{candidateVer}|{syncDetail}|{contModeStr}|{testLossDetail}|{storageDetail}|{baseScoreStr}|{lastScoreStr}|{baseIntelVal}|{curIntelVal}|{intelPillars}|{lastResult}";
         if (fp == _lastRunDetailsFingerprint && RunDetailsPanel.Children.Count > 0) return;
         _lastRunDetailsFingerprint = fp;
 
@@ -833,6 +1009,7 @@ public partial class MainWindow : Window
         var accentGreen = (Brush)FindResource("AccentGreen");
         var accentAmber = (Brush)FindResource("AccentAmber");
         var accentRed = (Brush)FindResource("AccentRed");
+        var accentCyan = new SolidColorBrush(Color.FromRgb(57, 208, 216));
 
         string scoreDisplay;
         Brush scoreBrush;
@@ -856,7 +1033,7 @@ public partial class MainWindow : Window
 
         Brush resultBrush = tState switch
         {
-            "promoted" or "completed" => accentGreen,
+            "promoted" or "completed" or "done" => accentGreen,
             "failed" => accentRed,
             "stopped" => accentAmber,
             _ => lastResult == "—" ? textSecondary : textPrimary
@@ -871,11 +1048,14 @@ public partial class MainWindow : Window
                 : ((ts.CurrentIntelligenceScore.Value - ts.BaseIntelligenceScore.Value) < -0.05 ? accentAmber : accentBlue))
             : textSecondary;
 
+        AddDetailRow("Continuous Mode", contModeStr, ts.ContinuousEnabled ? accentGreen : (ts.StopRequested ? accentAmber : textSecondary), showDivider: true);
         AddDetailRow("Base Model", baseModel, baseModel == "—" ? textSecondary : textPrimary, showDivider: true);
         AddDetailRow("LoRA Config", loraCfg, loraCfg == "—" ? textSecondary : textPrimary, showDivider: true);
-        AddDetailRow("Dataset", datasetStr, datasetStr == "—" ? textSecondary : textPrimary, showDivider: true);
+        AddDetailRow("Streaming & Test", ts.TestRows > 0 ? $"{datasetStr} • {ts.TestRows} frozen test" : datasetStr, datasetStr == "—" && ts.TestRows == 0 ? textSecondary : textPrimary, showDivider: true);
+        AddDetailRow("Testing Loss", testLossDetail, ts.TestingLoss.HasValue ? accentCyan : textSecondary, showDivider: true);
         AddDetailRow("Candidate Version", candidateVer, candidateVer == "—" ? textSecondary : accentPurple, showDivider: true);
-        AddDetailRow("Active Live Model", activeVer, activeVer == "base" ? accentBlue : accentGreen, showDivider: true);
+        AddDetailRow("Local-Aide Sync", syncDetail, activeVer == "base" ? accentBlue : accentGreen, showDivider: true);
+        AddDetailRow("Storage & Ollama", storageDetail, accentBlue, showDivider: true);
         AddDetailRow("Intelligence (AA)", intelDisplay, intelBrush, showDivider: true);
         AddDetailRow("AA Pillars (25% ea)", intelPillars, intelPillars == "—" ? textSecondary : textPrimary, showDivider: true);
         AddDetailRow("Probe Score", scoreDisplay, scoreBrush, showDivider: true);
@@ -1041,14 +1221,26 @@ public partial class MainWindow : Window
         {
             var ts = s.TrainingStatus ?? new TrainingStatus();
             var lossHist = ts.LossHistory ?? new List<double>();
+            var testHist = ts.TestingLossHistory ?? new List<double>();
             List<double> plotLoss = lossHist.Count == 1
                 ? new List<double> { lossHist[0], lossHist[0] }
                 : lossHist;
-            double lossMax = plotLoss.Count > 0 ? Math.Max(0.2, plotLoss.Max() * 1.15) : 2.5;
 
-            (double frac, string text)[] lossXTicks = ts.Step > 0
-                ? new[] { (0.0, "step 1"), (0.5, $"step {Math.Max(1, ts.Step / 2)}"), (1.0, $"step {ts.Step}") }
-                : new[] { (0.0, "start"), (0.5, "mid"), (1.0, "now") };
+            double maxTrain = plotLoss.Count > 0 ? plotLoss.Max() : 0.0;
+            double maxTest = testHist.Count > 0 ? testHist.Max() : 0.0;
+            double lossMax = Math.Max(0.2, Math.Max(maxTrain, maxTest) * 1.15);
+            if (plotLoss.Count == 0 && testHist.Count == 0) lossMax = 2.5;
+
+            (double frac, string text)[] lossXTicks = lossHist.Count >= 2
+                ? new[]
+                {
+                    (0.0, "step 1"),
+                    (0.5, $"step {Math.Max(1, lossHist.Count / 2)}"),
+                    (1.0, ts.Round > 0 ? $"R{ts.Round} • {lossHist.Count} pts" : $"step {lossHist.Count}")
+                }
+                : (ts.Step > 0
+                    ? new[] { (0.0, "step 1"), (0.5, $"step {Math.Max(1, ts.Step / 2)}"), (1.0, $"step {ts.Step}") }
+                    : new[] { (0.0, "start"), (0.5, "mid"), (1.0, "now") });
 
             DrawHighFidelityChart(
                 TrainLossCanvas,
@@ -1056,11 +1248,20 @@ public partial class MainWindow : Window
                 null,
                 lossMax,
                 Color.FromRgb(188, 140, 255),
-                Color.FromRgb(88, 166, 255),
+                Color.FromRgb(57, 208, 216),
                 "loss",
                 fitToWidth: true,
                 customXTicks: lossXTicks,
-                emptyMessage: "Waiting for training loss steps...");
+                emptyMessage: testHist.Count > 0 ? "" : "Waiting for training & testing loss steps...");
+
+            // Overlaid Testing Loss curve + round point markers in cyan (#39D0D8)
+            DrawTestingLossOverlay(
+                TrainLossCanvas,
+                testHist,
+                ts.TestingLossStepIndices,
+                lossHist.Count,
+                lossMax,
+                Color.FromRgb(57, 208, 216));
 
             DrawHighFidelityChart(
                 TrainGpuCanvas,
@@ -1070,6 +1271,60 @@ public partial class MainWindow : Window
                 Color.FromRgb(88, 166, 255),
                 Color.FromRgb(188, 140, 255),
                 "%");
+        }
+    }
+
+    private static void DrawTestingLossOverlay(
+        Canvas canvas,
+        List<double> testHist,
+        List<int>? stepIndices,
+        int trainPointCount,
+        double yMax,
+        Color testColor)
+    {
+        if (testHist.Count == 0) return;
+        double totalW = canvas.ActualWidth;
+        double totalH = canvas.ActualHeight;
+        if (totalW < 60 || totalH < 40) return;
+
+        double padL = 38;
+        double padR = 8;
+        double padT = 8;
+        double padB = 18;
+        double plotW = totalW - padL - padR;
+        double plotH = totalH - padT - padB;
+        if (plotW < 20 || plotH < 20) return;
+
+        var pts = new List<Point>(testHist.Count);
+        bool useStepMap = stepIndices != null && stepIndices.Count == testHist.Count && trainPointCount >= 2;
+        for (int i = 0; i < testHist.Count; i++)
+        {
+            double fracX = useStepMap
+                ? Math.Clamp(stepIndices![i] / Math.Max(1.0, trainPointCount - 1.0), 0.0, 1.0)
+                : (testHist.Count == 1 ? 0.5 : (double)i / (testHist.Count - 1));
+            double normY = yMax > 0 ? Math.Clamp(testHist[i] / yMax, 0.0, 1.0) : 0.0;
+            pts.Add(new Point(padL + fracX * plotW, padT + (1.0 - normY) * plotH));
+        }
+
+        if (pts.Count >= 2)
+        {
+            var geo = BuildSmoothPath(pts, false, 0);
+            canvas.Children.Add(new Path
+            {
+                Data = geo,
+                Stroke = new SolidColorBrush(Color.FromArgb(220, testColor.R, testColor.G, testColor.B)),
+                StrokeThickness = 2.0,
+                StrokeDashArray = new DoubleCollection { 5, 3 }
+            });
+        }
+
+        var fillBrush = new SolidColorBrush(testColor);
+        foreach (var pt in pts)
+        {
+            var marker = new Ellipse { Width = 6, Height = 6, Fill = fillBrush };
+            Canvas.SetLeft(marker, pt.X - 3);
+            Canvas.SetTop(marker, pt.Y - 3);
+            canvas.Children.Add(marker);
         }
     }
 
@@ -1465,12 +1720,19 @@ public partial class MainWindow : Window
         }
     }
 
+    private static bool IsFailedJobStatus(string? status)
+    {
+        if (string.IsNullOrWhiteSpace(status)) return false;
+        var s = status.Trim().ToLowerInvariant();
+        return s != "done" && s != "ok" && s != "success" && s != "completed";
+    }
+
     private void RenderRecentJobs(List<TelemetryEvent> jobs)
     {
         var top25 = jobs.Take(25).ToList();
         var nowUtc = DateTimeOffset.UtcNow;
         var ages = top25.Select(ev => FormatTimeAgo(ev.Ts, nowUtc)).ToList();
-        string fp = string.Join(";", top25.Select((ev, i) => $"{ev.JobId}:{ev.Ts}:{ev.Summary}:{ev.TokensPerSec:0.0}:{ages[i]}"));
+        string fp = string.Join(";", top25.Select((ev, i) => $"{ev.JobId}:{ev.Ts}:{ev.Status}:{ev.Summary}:{ev.TokensPerSec:0.0}:{ages[i]}"));
         if (fp == _lastRecentJobsFingerprint && RecentJobsPanel.Children.Count > 0) return;
         _lastRecentJobsFingerprint = fp;
 
@@ -1484,9 +1746,12 @@ public partial class MainWindow : Window
             return;
         }
         var mono = new FontFamily("Consolas");
+        var redBrush = (Brush)FindResource("AccentRed");
+        var redBadgeBg = new SolidColorBrush(Color.FromRgb(64, 24, 28));
         for (int i = 0; i < top25.Count; i++)
         {
             var ev = top25[i];
+            bool failed = IsFailedJobStatus(ev.Status);
             string ageText = ages[i];
             string exactLocal = DateTimeOffset.TryParse(ev.Ts, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dto)
                 ? dto.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")
@@ -1501,27 +1766,30 @@ public partial class MainWindow : Window
 
             var badge = new Border
             {
-                Background = ev.CacheHit ? new SolidColorBrush(Color.FromRgb(59, 46, 17)) : (Brush)FindResource("BgCardAlt"),
+                Background = failed ? redBadgeBg : (ev.CacheHit ? new SolidColorBrush(Color.FromRgb(59, 46, 17)) : (Brush)FindResource("BgCardAlt")),
                 CornerRadius = new CornerRadius(4),
                 Padding = new Thickness(6, 2, 6, 2),
                 HorizontalAlignment = HorizontalAlignment.Left
             };
             badge.Child = new TextBlock
             {
-                Text = ev.CacheHit ? "cache" : ev.Mode,
+                Text = failed ? "failed" : (ev.CacheHit ? "cache" : ev.Mode),
                 FontFamily = mono,
                 FontSize = 10.5,
-                Foreground = ev.CacheHit ? (Brush)FindResource("AccentAmber") : (Brush)FindResource("AccentBlue")
+                Foreground = failed ? redBrush : (ev.CacheHit ? (Brush)FindResource("AccentAmber") : (Brush)FindResource("AccentBlue"))
             };
             Grid.SetColumn(badge, 0);
 
-            string sumText = string.IsNullOrWhiteSpace(ev.Summary) ? $"{ev.Mode} ({ev.SourceHost})" : ev.Summary;
+            string rawSum = string.IsNullOrWhiteSpace(ev.Summary) ? $"{ev.Mode} ({ev.SourceHost})" : ev.Summary;
+            string sumText = failed && !rawSum.StartsWith("[FAILED]", StringComparison.OrdinalIgnoreCase)
+                ? $"[FAILED] {rawSum}"
+                : rawSum;
             var sum = CreateSelectableBox(
                 sumText,
-                (Brush)FindResource("TextPrimary"),
+                failed ? redBrush : (Brush)FindResource("TextPrimary"),
                 12,
                 margin: new Thickness(6, 0, 8, 0),
-                tooltip: sumText);
+                tooltip: failed ? $"Status: {ev.Status}\n{sumText}" : sumText);
             Grid.SetColumn(sum, 1);
 
             long savedTok = Math.Max(0, ev.PromptTokens + ev.CompletionTokens);
@@ -1533,7 +1801,7 @@ public partial class MainWindow : Window
                     : $"Saved {savedTok:N0} cloud tokens ({ev.PromptTokens:N0} prompt + {ev.CompletionTokens:N0} output)");
             var toks = CreateSelectableBox(
                 savedText,
-                savedTok > 0 ? (Brush)FindResource("AccentPurple") : (Brush)FindResource("TextSecondary"),
+                failed ? redBrush : (savedTok > 0 ? (Brush)FindResource("AccentPurple") : (Brush)FindResource("TextSecondary")),
                 11,
                 fontFamily: mono,
                 hAlign: HorizontalAlignment.Right,
@@ -1542,7 +1810,7 @@ public partial class MainWindow : Window
 
             var spd = CreateSelectableBox(
                 ev.TokensPerSec > 0.1 ? $"{ev.TokensPerSec:0.0} t/s" : $"{ev.DurationMs}ms",
-                ev.TokensPerSec > 0.1 ? (Brush)FindResource("AccentGreen") : (Brush)FindResource("TextSecondary"),
+                failed ? redBrush : (ev.TokensPerSec > 0.1 ? (Brush)FindResource("AccentGreen") : (Brush)FindResource("TextSecondary")),
                 11,
                 fontFamily: mono,
                 hAlign: HorizontalAlignment.Right);
@@ -1550,7 +1818,7 @@ public partial class MainWindow : Window
 
             var ago = CreateSelectableBox(
                 ageText,
-                (Brush)FindResource("TextSecondary"),
+                failed ? redBrush : (Brush)FindResource("TextSecondary"),
                 11,
                 fontFamily: mono,
                 hAlign: HorizontalAlignment.Right,

@@ -14,7 +14,7 @@ export const CONFIG_PATH = join(ROOT_DIR, "config.json");
 export const DEFAULT_MODEL = "qwen4-35b-a3b:iq4xs";
 export const DEFAULT_OLLAMA_PORT = 11434;
 export const DEFAULT_MONITOR_PORT = 11435;
-export const DEFAULT_LAN_HOSTS = ["127.0.0.1", "192.168.137.1", "192.168.1.29"];
+export const DEFAULT_LAN_HOSTS = ["127.0.0.1", "192.168.137.1", "192.168.1.29", "100.68.207.44"];
 
 export function getMachineName() {
   return process.env.COMPUTERNAME || os.hostname() || "local";

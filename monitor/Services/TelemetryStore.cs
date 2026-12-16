@@ -225,10 +225,11 @@ public sealed class TelemetryStore
 
             foreach (var ev in _events)
             {
-                long saved = ev.PromptTokens + ev.CompletionTokens;
+                bool isSuccess = !string.Equals(ev.Status, "error", StringComparison.OrdinalIgnoreCase);
+                long saved = isSuccess ? (ev.PromptTokens + ev.CompletionTokens) : 0;
                 totalSaved += saved;
                 if (ev.CacheHit) cacheHits++;
-                if (DateTimeOffset.TryParse(ev.Ts, out var dto) && dto.ToOffset(TimeSpan.FromHours(8)).Date == todayUtc8)
+                if (isSuccess && DateTimeOffset.TryParse(ev.Ts, out var dto) && dto.ToOffset(TimeSpan.FromHours(8)).Date == todayUtc8)
                     todaySaved += saved;
 
                 var m = string.IsNullOrWhiteSpace(ev.Mode) ? "prompt" : ev.Mode;

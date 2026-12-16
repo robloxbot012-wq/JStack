@@ -29,11 +29,18 @@ public sealed class LanStatsServer : IDisposable
     private bool _ollamaOnline;
 
     private const string TrainingStatusPath = @"A:\qwen4-lora\state\training-status.json";
+    private const string ContinuousModePath = @"A:\qwen4-lora\state\continuous-mode.json";
+    private const string ContinuousMetricsPath = @"A:\qwen4-lora\state\continuous-metrics.json";
+    private const string StopFlagPath = @"A:\qwen4-lora\state\stop-requested.flag";
+    private const string ActiveModelPath = @"A:\qwen4-lora\state\active-model.json";
     private const string TrainingScriptPath = @"A:\qwen4-lora\run-training.ps1";
     private const string TrainingWorkDir = @"A:\qwen4-lora";
     private const string TrainingLogsDir = @"A:\qwen4-lora\logs";
     private readonly object _trainLock = new();
+    private readonly LossHistoryStore _lossHistory = new(isServerHost: true);
     private int _launchedTrainPid;
+
+    public LossHistoryStore LossHistory => _lossHistory;
     private static readonly JsonSerializerOptions _jsonOpts = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -61,12 +68,73 @@ public sealed class LanStatsServer : IDisposable
             _listener = null;
         }
         _ = Task.Run(() => HardwarePollLoopAsync(_cts.Token));
+        _ = Task.Run(() => AutoResumeContinuousIfArmedAsync(_cts.Token));
+    }
+
+    private static bool ReadContinuousModeEnabled()
+    {
+        try
+        {
+            if (!File.Exists(ContinuousModePath)) return false;
+            using var doc = JsonDocument.Parse(File.ReadAllText(ContinuousModePath, Encoding.UTF8));
+            if (doc.RootElement.TryGetProperty("continuousEnabled", out var ce)
+                && (ce.ValueKind == JsonValueKind.True || ce.ValueKind == JsonValueKind.False))
+            {
+                return ce.GetBoolean();
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static void WriteContinuousModeEnabled(bool enabled)
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(ContinuousModePath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var json = JsonSerializer.Serialize(new
+            {
+                continuousEnabled = enabled,
+                updatedUtc = DateTimeOffset.UtcNow.ToString("o")
+            }, new JsonSerializerOptions { WriteIndented = true });
+            var tmp = ContinuousModePath + ".tmp";
+            File.WriteAllText(tmp, json, new UTF8Encoding(false));
+            File.Move(tmp, ContinuousModePath, overwrite: true);
+        }
+        catch { }
+    }
+
+    private async Task AutoResumeContinuousIfArmedAsync(CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(4000, ct);
+            // Wait up to 30s for drive A:\ to come online after ServerPC cold reboot
+            for (int i = 0; i < 13 && !ct.IsCancellationRequested; i++)
+            {
+                if (File.Exists(TrainingScriptPath)) break;
+                await Task.Delay(2000, ct);
+            }
+            if (ct.IsCancellationRequested) return;
+            if (!ReadContinuousModeEnabled()) return;
+            if (File.Exists(StopFlagPath)) return;
+            var cur = ReadTrainingStatus();
+            int pid = cur.Pid ?? 0;
+            bool alive = pid > 0 && IsProcessAlive(pid);
+            if (!alive && !(_launchedTrainPid > 0 && IsProcessAlive(_launchedTrainPid)))
+            {
+                HandleTrainStart(autoResume: true);
+            }
+        }
+        catch { }
     }
 
     public StatsSnapshot GetSnapshot()
     {
         var snap = _store.BuildSnapshot("serverpc-host", Environment.MachineName, _ollamaOnline, _latestGpu, _latestModels);
         snap.TrainingStatus = ReadTrainingStatus();
+        _lossHistory.IngestTrainingStatus(snap.TrainingStatus);
         return snap;
     }
 
@@ -131,6 +199,24 @@ public sealed class LanStatsServer : IDisposable
         if (!status.BaseIntelligenceScore.HasValue || !status.CurrentIntelligenceScore.HasValue)
         {
             HydrateIntelligenceScores(status);
+        }
+
+        status.ContinuousEnabled = ReadContinuousModeEnabled();
+        status.StopRequested = File.Exists(StopFlagPath);
+        if (File.Exists(ActiveModelPath))
+        {
+            try
+            {
+                using var amDoc = JsonDocument.Parse(File.ReadAllText(ActiveModelPath, Encoding.UTF8));
+                var r = amDoc.RootElement;
+                if (r.TryGetProperty("version", out var v) && v.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(v.GetString()))
+                    status.ActiveVersion = v.GetString()!;
+                if (r.TryGetProperty("digest", out var d) && d.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(d.GetString()))
+                    status.ActiveModelDigest = d.GetString()!;
+                if (!status.LiveTestingLoss.HasValue && r.TryGetProperty("testingLoss", out var tl) && tl.TryGetDouble(out var tlv) && double.IsFinite(tlv))
+                    status.LiveTestingLoss = tlv;
+            }
+            catch { }
         }
 
         return status;
@@ -237,6 +323,26 @@ public sealed class LanStatsServer : IDisposable
             return list;
         }
 
+        bool GetBool(string name, bool def = false)
+        {
+            if (!TryProp(name, out var el) || el.ValueKind == JsonValueKind.Null) return def;
+            if (el.ValueKind == JsonValueKind.True) return true;
+            if (el.ValueKind == JsonValueKind.False) return false;
+            if (el.ValueKind == JsonValueKind.String && bool.TryParse(el.GetString(), out var b)) return b;
+            return def;
+        }
+
+        List<int> GetIntList(string name)
+        {
+            var list = new List<int>();
+            if (!TryProp(name, out var el) || el.ValueKind != JsonValueKind.Array) return list;
+            foreach (var item in el.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Number && item.TryGetInt32(out var iv)) list.Add(iv);
+            }
+            return list;
+        }
+
         s.State = GetStr("state", "idle");
         s.Stage = GetStr("stage");
         s.StageDetail = GetStr("stageDetail");
@@ -286,6 +392,21 @@ public sealed class LanStatsServer : IDisposable
         s.LastScore = GetDbl("lastScore");
         s.ActiveVersion = GetStr("activeVersion", "base");
         s.Pid = GetInt("pid") ?? 0;
+        s.ContinuousEnabled = GetBool("continuousEnabled", false);
+        s.StopRequested = GetBool("stopRequested", false);
+        s.Round = GetInt("round") ?? 0;
+        s.PromotedCount = GetInt("promotedCount") ?? 0;
+        s.ImprovedSincePromote = GetInt("improvedSincePromote") ?? 0;
+        s.TestingLoss = GetDbl("testingLoss");
+        s.BaseTestingLoss = GetDbl("baseTestingLoss");
+        s.BestTestingLoss = GetDbl("bestTestingLoss");
+        s.LiveTestingLoss = GetDbl("liveTestingLoss");
+        s.TestingLossHistory = GetDblList("testingLossHistory");
+        s.TestingLossStepIndices = GetIntList("testingLossStepIndices");
+        s.TestRows = GetInt("testRows") ?? 0;
+        s.DiskFreedGb = GetDbl("diskFreedGb") ?? 0;
+        s.OllamaQwenTags = GetInt("ollamaQwenTags") ?? 1;
+        s.ActiveModelDigest = GetStr("activeModelDigest");
         return s;
     }
 
@@ -302,8 +423,11 @@ public sealed class LanStatsServer : IDisposable
         status.LoraConfigSummary ??= "";
         status.LastResult ??= "";
         status.ActiveVersion = string.IsNullOrWhiteSpace(status.ActiveVersion) ? "base" : status.ActiveVersion;
+        status.ActiveModelDigest ??= "";
         status.LossHistory ??= new List<double>();
         status.EvalLossHistory ??= new List<double>();
+        status.TestingLossHistory ??= new List<double>();
+        status.TestingLossStepIndices ??= new List<int>();
         status.LogTail ??= new List<string>();
     }
 
@@ -407,7 +531,7 @@ public sealed class LanStatsServer : IDisposable
         }
     }
 
-    private (string HttpStatus, string JsonBody) HandleTrainStart()
+    internal (string HttpStatus, string JsonBody) HandleTrainStart(bool autoResume = false)
     {
         lock (_trainLock)
         {
@@ -425,6 +549,7 @@ public sealed class LanStatsServer : IDisposable
 
             if (isRunning)
             {
+                WriteContinuousModeEnabled(true);
                 return ("409 Conflict", JsonSerializer.Serialize(new { ok = false, error = "Training already running", pid = existingPid }));
             }
 
@@ -435,10 +560,47 @@ public sealed class LanStatsServer : IDisposable
 
             try
             {
+                WriteContinuousModeEnabled(true);
+                try { if (File.Exists(StopFlagPath)) File.Delete(StopFlagPath); } catch { }
+
+                if (!autoResume && File.Exists(ContinuousMetricsPath))
+                {
+                    try
+                    {
+                        using var mdoc = JsonDocument.Parse(File.ReadAllText(ContinuousMetricsPath, Encoding.UTF8));
+                        var mr = mdoc.RootElement;
+                        double? btl = mr.TryGetProperty("baseTestingLoss", out var p1) && p1.TryGetDouble(out var v1) ? v1 : current.BaseTestingLoss;
+                        double? ltl = mr.TryGetProperty("liveTestingLoss", out var p2) && p2.TryGetDouble(out var v2) ? v2 : current.LiveTestingLoss;
+                        int pc = mr.TryGetProperty("promotedCount", out var p3) && p3.TryGetInt32(out var v3) ? v3 : current.PromotedCount;
+                        double dfg = mr.TryGetProperty("diskFreedGb", out var p4) && p4.TryGetDouble(out var v4) ? v4 : current.DiskFreedGb;
+                        var resetObj = new Dictionary<string, object?>
+                        {
+                            ["round"] = 0,
+                            ["globalStep"] = 0,
+                            ["baseTestingLoss"] = btl,
+                            ["liveTestingLoss"] = ltl,
+                            ["bestTestingLoss"] = ltl,
+                            ["improvedSincePromote"] = 0,
+                            ["worseStreak"] = 0,
+                            ["lossHistory"] = Array.Empty<double>(),
+                            ["testingLossHistory"] = Array.Empty<double>(),
+                            ["testingLossStepIndices"] = Array.Empty<int>(),
+                            ["promotedCount"] = pc,
+                            ["diskFreedGb"] = dfg,
+                            ["startLoss"] = null,
+                            ["bestTrainLoss"] = null
+                        };
+                        var tmpM = ContinuousMetricsPath + ".tmp";
+                        File.WriteAllText(tmpM, JsonSerializer.Serialize(resetObj, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+                        File.Move(tmpM, ContinuousMetricsPath, overwrite: true);
+                    }
+                    catch { }
+                }
+
                 var psi = new ProcessStartInfo
                 {
                     FileName = "powershell.exe",
-                    Arguments = $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{TrainingScriptPath}\" -Force",
+                    Arguments = $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{TrainingScriptPath}\" -Force -Continuous",
                     WorkingDirectory = Directory.Exists(TrainingWorkDir) ? TrainingWorkDir : Environment.CurrentDirectory,
                     UseShellExecute = false,
                     CreateNoWindow = true
@@ -455,7 +617,7 @@ public sealed class LanStatsServer : IDisposable
                 {
                     State = "running",
                     Stage = "starting",
-                    StageDetail = "Launching training pipeline...",
+                    StageDetail = autoResume ? "Auto-resumed continuous rsLoRA pipeline after ServerPC startup..." : "Launching continuous rsLoRA pipeline...",
                     StageIndex = 1,
                     StageTotal = 5,
                     StartedUtc = nowIso,
@@ -477,14 +639,30 @@ public sealed class LanStatsServer : IDisposable
                     SamplesPerSec = 0,
                     LossHistory = new List<double>(),
                     EvalLossHistory = new List<double>(),
+                    TestingLoss = current.LiveTestingLoss ?? current.TestingLoss,
+                    BaseTestingLoss = current.BaseTestingLoss,
+                    BestTestingLoss = current.LiveTestingLoss ?? current.BestTestingLoss,
+                    LiveTestingLoss = current.LiveTestingLoss,
+                    TestingLossHistory = new List<double>(),
+                    TestingLossStepIndices = new List<int>(),
+                    TestRows = current.TestRows,
+                    PromotedCount = current.PromotedCount,
+                    DiskFreedGb = current.DiskFreedGb,
+                    OllamaQwenTags = current.OllamaQwenTags > 0 ? current.OllamaQwenTags : 1,
+                    ActiveModelDigest = current.ActiveModelDigest ?? "",
+                    ContinuousEnabled = true,
+                    StopRequested = false,
                     DatasetRows = 0,
-                    HoldoutRows = 0,
+                    HoldoutRows = current.HoldoutRows,
                     AdapterVersion = "",
                     BaseModelLabel = "",
                     LoraConfigSummary = "",
                     DownloadGb = 0,
                     DownloadTotalGb = 0,
                     BaselineScore = current.BaselineScore,
+                    BaseIntelligenceScore = current.BaseIntelligenceScore,
+                    CurrentIntelligenceScore = current.CurrentIntelligenceScore,
+                    IntelligenceBreakdown = current.IntelligenceBreakdown,
                     LogTail = new List<string>(),
                     LastResult = current.LastResult ?? "",
                     LastScore = current.LastScore,
@@ -492,7 +670,7 @@ public sealed class LanStatsServer : IDisposable
                     Pid = proc.Id
                 };
                 WriteTrainingStatusFile(next);
-                return ("200 OK", JsonSerializer.Serialize(new { ok = true, pid = proc.Id, state = "running" }));
+                return ("200 OK", JsonSerializer.Serialize(new { ok = true, pid = proc.Id, state = "running", continuousEnabled = true, autoResume }));
             }
             catch (Exception ex)
             {
@@ -501,10 +679,12 @@ public sealed class LanStatsServer : IDisposable
         }
     }
 
-    private (string HttpStatus, string JsonBody) HandleTrainStop()
+    internal (string HttpStatus, string JsonBody) HandleTrainStop(bool force = false)
     {
         lock (_trainLock)
         {
+            WriteContinuousModeEnabled(false);
+
             var current = ReadTrainingStatus();
             int pid = current.Pid ?? 0;
             if (pid <= 0 || !IsProcessAlive(pid))
@@ -515,10 +695,33 @@ public sealed class LanStatsServer : IDisposable
             bool wasActiveState = string.Equals(current.State, "running", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(current.State, "evaluating", StringComparison.OrdinalIgnoreCase);
 
+            if (!force && pid > 0 && IsProcessAlive(pid))
+            {
+                try
+                {
+                    var dir = Path.GetDirectoryName(StopFlagPath);
+                    if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                    File.WriteAllText(StopFlagPath, DateTimeOffset.UtcNow.ToString("o"), new UTF8Encoding(false));
+                }
+                catch { }
+
+                current.ContinuousEnabled = false;
+                current.StopRequested = true;
+                current.Stage = "stopping";
+                current.StageDetail = "Stopping after current step & finalizing best adapter...";
+                current.UpdatedUtc = DateTimeOffset.UtcNow.ToString("o");
+                WriteTrainingStatusFile(current);
+                return ("200 OK", JsonSerializer.Serialize(new { ok = true, graceful = true, state = "stopping", pid }));
+            }
+
             if (pid <= 0 && !wasActiveState)
             {
                 _launchedTrainPid = 0;
-                return ("409 Conflict", "{\"ok\":false,\"error\":\"No active training process\"}");
+                try { if (File.Exists(StopFlagPath)) File.Delete(StopFlagPath); } catch { }
+                current.ContinuousEnabled = false;
+                current.StopRequested = false;
+                WriteTrainingStatusFile(current);
+                return ("200 OK", "{\"ok\":true,\"state\":\"stopped\",\"disarmed\":true}");
             }
 
             if (pid > 0)
@@ -538,6 +741,7 @@ public sealed class LanStatsServer : IDisposable
             }
 
             SweepLingeringTrainingPython();
+            try { if (File.Exists(StopFlagPath)) File.Delete(StopFlagPath); } catch { }
 
             _launchedTrainPid = 0;
             int finalElapsed = current.ElapsedSec;
@@ -555,7 +759,7 @@ public sealed class LanStatsServer : IDisposable
             {
                 State = "stopped",
                 Stage = "stopped",
-                StageDetail = "Stopped by user",
+                StageDetail = force ? "Force stopped by user" : "Stopped by user",
                 StageIndex = current.StageIndex,
                 StageTotal = current.StageTotal > 0 ? current.StageTotal : 5,
                 StartedUtc = current.StartedUtc ?? "",
@@ -571,6 +775,21 @@ public sealed class LanStatsServer : IDisposable
                 StartLoss = current.StartLoss,
                 BestLoss = current.BestLoss,
                 EvalLoss = current.EvalLoss,
+                TestingLoss = current.TestingLoss,
+                BaseTestingLoss = current.BaseTestingLoss,
+                BestTestingLoss = current.BestTestingLoss,
+                LiveTestingLoss = current.LiveTestingLoss,
+                TestingLossHistory = current.TestingLossHistory ?? new List<double>(),
+                TestingLossStepIndices = current.TestingLossStepIndices ?? new List<int>(),
+                TestRows = current.TestRows,
+                Round = current.Round,
+                PromotedCount = current.PromotedCount,
+                ImprovedSincePromote = current.ImprovedSincePromote,
+                DiskFreedGb = current.DiskFreedGb,
+                OllamaQwenTags = current.OllamaQwenTags,
+                ActiveModelDigest = current.ActiveModelDigest ?? "",
+                ContinuousEnabled = false,
+                StopRequested = false,
                 LearningRate = current.LearningRate,
                 GradNorm = current.GradNorm,
                 TrainTokensPerSec = current.TrainTokensPerSec,
@@ -589,7 +808,7 @@ public sealed class LanStatsServer : IDisposable
                 CurrentIntelligenceScore = current.CurrentIntelligenceScore,
                 IntelligenceBreakdown = current.IntelligenceBreakdown,
                 LogTail = current.LogTail ?? new List<string>(),
-                LastResult = "Stopped by user",
+                LastResult = force ? "Force stopped by user" : "Stopped by user",
                 LastScore = current.LastScore,
                 ActiveVersion = string.IsNullOrWhiteSpace(current.ActiveVersion) ? "base" : current.ActiveVersion,
                 Pid = 0
@@ -614,8 +833,20 @@ public sealed class LanStatsServer : IDisposable
         try
         {
             var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var ollamaCliExe = Path.Combine(localAppData, "Programs", "Ollama", "ollama.exe");
             var ollamaAppExe = Path.Combine(localAppData, "Programs", "Ollama", "ollama app.exe");
-            if (File.Exists(ollamaAppExe))
+            if (File.Exists(ollamaCliExe))
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = ollamaCliExe,
+                    Arguments = "serve",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                })?.Dispose();
+            }
+            else if (File.Exists(ollamaAppExe))
             {
                 Process.Start(new ProcessStartInfo
                 {
@@ -626,10 +857,9 @@ public sealed class LanStatsServer : IDisposable
             }
             else
             {
-                var ollamaCliExe = Path.Combine(localAppData, "Programs", "Ollama", "ollama.exe");
                 Process.Start(new ProcessStartInfo
                 {
-                    FileName = File.Exists(ollamaCliExe) ? ollamaCliExe : "ollama",
+                    FileName = "ollama",
                     Arguments = "serve",
                     UseShellExecute = false,
                     CreateNoWindow = true,
@@ -637,8 +867,16 @@ public sealed class LanStatsServer : IDisposable
                 })?.Dispose();
             }
 
-            await Task.Delay(2500);
-            using var verifyResp = await _http.GetAsync("http://127.0.0.1:11434/api/tags");
+            for (int i = 0; i < 8; i++)
+            {
+                await Task.Delay(1000);
+                try
+                {
+                    using var verifyResp = await _http.GetAsync("http://127.0.0.1:11434/api/tags");
+                    if (verifyResp.IsSuccessStatusCode) break;
+                }
+                catch { }
+            }
         }
         catch { }
     }
@@ -790,6 +1028,11 @@ public sealed class LanStatsServer : IDisposable
                     var json = JsonSerializer.Serialize(GetSnapshot());
                     await WriteResponseAsync(stream, "200 OK", json);
                 }
+                else if (method == "GET" && path == "/train/loss-history")
+                {
+                    var json = JsonSerializer.Serialize(_lossHistory.GetSnapshot());
+                    await WriteResponseAsync(stream, "200 OK", json);
+                }
                 else if (method == "POST" && path == "/ingest/start")
                 {
                     var ev = JsonSerializer.Deserialize<TelemetryEvent>(bodyPart);
@@ -825,9 +1068,11 @@ public sealed class LanStatsServer : IDisposable
                     var (status, json) = HandleTrainStart();
                     await WriteResponseAsync(stream, status, json);
                 }
-                else if (method == "POST" && path == "/train/stop")
+                else if (method == "POST" && path.StartsWith("/train/stop", StringComparison.OrdinalIgnoreCase))
                 {
-                    var (status, json) = HandleTrainStop();
+                    bool force = path.Contains("force=1", StringComparison.OrdinalIgnoreCase)
+                                 || path.Contains("force=true", StringComparison.OrdinalIgnoreCase);
+                    var (status, json) = HandleTrainStop(force);
                     await WriteResponseAsync(stream, status, json);
                 }
                 else

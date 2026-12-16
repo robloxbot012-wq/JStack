@@ -1,5 +1,6 @@
 # Runtime state, logs, caches, and secrets
 state/
+out/
 *.log
 *.jsonl
 !training-staging/gold.jsonl
@@ -13,6 +14,7 @@ __pycache__/
 monitor/bin/
 monitor/obj/
 monitor/dist/
+monitor/dist-stage/
 
 # OS / editor noise
 .DS_Store

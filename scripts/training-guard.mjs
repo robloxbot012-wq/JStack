@@ -1,7 +1,39 @@
-import { existsSync, readFileSync } from "node:fs";
-import { resolveMonitorEndpoint } from "./runtime-config.mjs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { getModelName, resolveMonitorEndpoint, STATE_DIR } from "./runtime-config.mjs";
 
 const LOCAL_TRAINING_STATUS_PATH = "A:\\qwen4-lora\\state\\training-status.json";
+const LOCAL_CONTINUOUS_MODE_PATH = "A:\\qwen4-lora\\state\\continuous-mode.json";
+const ACTIVE_MODEL_PATH = join(STATE_DIR, "active-model.json");
+const CACHE_DIR = join(STATE_DIR, "cache");
+
+export function syncActiveModelFromStatus(ts) {
+  try {
+    const digest = String(ts?.activeModelDigest || "").trim();
+    const version = String(ts?.activeVersion || "base").trim() || "base";
+    if (!digest) return;
+    let curDigest = "";
+    if (existsSync(ACTIVE_MODEL_PATH)) {
+      try {
+        const cur = JSON.parse(readFileSync(ACTIVE_MODEL_PATH, "utf8"));
+        curDigest = String(cur?.digest || "").trim();
+      } catch {}
+    }
+    if (curDigest !== digest) {
+      mkdirSync(STATE_DIR, { recursive: true });
+      writeFileSync(
+        ACTIVE_MODEL_PATH,
+        JSON.stringify({ model: getModelName(), version, digest, syncedUtc: new Date().toISOString() }, null, 2),
+        "utf8"
+      );
+      if (existsSync(CACHE_DIR)) {
+        for (const fn of readdirSync(CACHE_DIR)) {
+          try { unlinkSync(join(CACHE_DIR, fn)); } catch {}
+        }
+      }
+    }
+  } catch {}
+}
 
 export function inQuietHours() {
   if (process.env.LOCAL_AIDE_IGNORE_QUIET === "1") return false;
@@ -29,11 +61,23 @@ export async function getTrainingStatus() {
     return { active: false, state: "idle", stage: "" };
   }
 
-  // Fast path on Windows ServerPC: read local training-status.json directly
+  // Fast path on Windows ServerPC: read continuous-mode.json & training-status.json directly
   if (process.platform === "win32") {
+    try {
+      if (existsSync(LOCAL_CONTINUOUS_MODE_PATH)) {
+        const cm = JSON.parse(readFileSync(LOCAL_CONTINUOUS_MODE_PATH, "utf8"));
+        if (cm?.continuousEnabled === true) {
+          return { active: true, state: "running", stage: "continuous" };
+        }
+      }
+    } catch {}
     try {
       if (existsSync(LOCAL_TRAINING_STATUS_PATH)) {
         const ts = JSON.parse(readFileSync(LOCAL_TRAINING_STATUS_PATH, "utf8"));
+        syncActiveModelFromStatus(ts);
+        if (ts?.continuousEnabled === true) {
+          return { active: true, state: "running", stage: String(ts?.stage || "continuous") };
+        }
         const state = String(ts?.state || "idle").trim().toLowerCase();
         const stage = String(ts?.stage || "").trim();
         const pid = Number(ts?.pid || 0);
@@ -52,10 +96,12 @@ export async function getTrainingStatus() {
   const mon = await resolveMonitorEndpoint();
   const snap = mon?.snapshot;
   if (snap && snap.trainingStatus) {
+    syncActiveModelFromStatus(snap.trainingStatus);
     const state = String(snap.trainingStatus.state || "idle").trim().toLowerCase();
     const stage = String(snap.trainingStatus.stage || "").trim();
-    const active = state === "running" || state === "evaluating";
-    return { active, state, stage };
+    const contArmed = Boolean(snap.trainingStatus.continuousEnabled);
+    const active = contArmed || state === "running" || state === "evaluating";
+    return { active, state, stage: stage || (contArmed ? "continuous" : "") };
   }
 
   return { active: false, state: "idle", stage: "" };

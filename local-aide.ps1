@@ -64,13 +64,53 @@ function Test-QuietHours {
     } catch { return $false }
 }
 
+function Sync-ActiveModelFromStatus($Ts) {
+    if (-not $Ts) { return }
+    try {
+        $digest = if ($Ts.ContainsKey('activeModelDigest') -and $Ts['activeModelDigest']) { ([string]$Ts['activeModelDigest']).Trim() } else { '' }
+        $ver = if ($Ts.ContainsKey('activeVersion') -and $Ts['activeVersion']) { ([string]$Ts['activeVersion']).Trim() } else { 'base' }
+        if ([string]::IsNullOrWhiteSpace($digest)) { return }
+        $stateDir = Join-Path $PSScriptRoot 'state'
+        $amPath = Join-Path $stateDir 'active-model.json'
+        $curDigest = ''
+        if (Test-Path -LiteralPath $amPath) {
+            try {
+                $cur = $serializer.DeserializeObject((Get-Content -LiteralPath $amPath -Raw -Encoding UTF8))
+                if ($cur -and $cur.ContainsKey('digest')) { $curDigest = ([string]$cur['digest']).Trim() }
+            } catch { }
+        }
+        if ($curDigest -ne $digest) {
+            if (-not (Test-Path -LiteralPath $stateDir)) { New-Item -ItemType Directory -Path $stateDir -Force | Out-Null }
+            $payload = $serializer.Serialize(@{ model = $Model; version = $ver; digest = $digest; syncedUtc = [DateTimeOffset]::UtcNow.ToString('o') })
+            [System.IO.File]::WriteAllText($amPath, $payload, (New-Object System.Text.UTF8Encoding($false)))
+            $cDir = Join-Path $stateDir 'cache'
+            if (Test-Path -LiteralPath $cDir) {
+                Get-ChildItem -LiteralPath $cDir -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+            }
+        }
+    } catch { }
+}
+
 function Get-TrainingActiveReason {
     if ($env:LOCAL_AIDE_FORCE_TRAINING -eq '1') { return 'LoRA training is active (forced_test)' }
     if ($env:LOCAL_AIDE_IGNORE_TRAINING -eq '1') { return $null }
     try {
+        $contFile = 'A:\qwen4-lora\state\continuous-mode.json'
+        if (Test-Path -LiteralPath $contFile) {
+            $cm = $serializer.DeserializeObject((Get-Content -LiteralPath $contFile -Raw -Encoding UTF8))
+            if ($cm -and $cm.ContainsKey('continuousEnabled') -and [bool]$cm['continuousEnabled']) {
+                return 'LoRA continuous training is currently armed on ServerPC'
+            }
+        }
+    } catch { }
+    try {
         $localStatus = 'A:\qwen4-lora\state\training-status.json'
         if (Test-Path -LiteralPath $localStatus) {
             $ts = $serializer.DeserializeObject((Get-Content -LiteralPath $localStatus -Raw -Encoding UTF8))
+            Sync-ActiveModelFromStatus $ts
+            if ($ts -and $ts.ContainsKey('continuousEnabled') -and [bool]$ts['continuousEnabled']) {
+                return 'LoRA continuous training is currently armed on ServerPC'
+            }
             if ($ts -and $ts.ContainsKey('state')) {
                 $st = ([string]$ts['state']).Trim().ToLowerInvariant()
                 $tpid = if ($ts.ContainsKey('pid') -and $ts['pid']) { [int]$ts['pid'] } else { 0 }
@@ -82,12 +122,17 @@ function Get-TrainingActiveReason {
             return $null
         }
     } catch { }
-    if ($HostAddr -ne 'offline') {
+    $probeHosts = @()
+    if ($HostAddr -ne 'offline') { $probeHosts += $HostAddr }
+    foreach ($candHost in @('192.168.137.1', '192.168.1.29', '100.68.207.44')) {
+        if ($probeHosts -notcontains $candHost) { $probeHosts += $candHost }
+    }
+    foreach ($ph in $probeHosts) {
         try {
-            $req = [System.Net.HttpWebRequest]::Create("http://${HostAddr}:${TelemetryPort}/stats")
+            $req = [System.Net.HttpWebRequest]::Create("http://${ph}:${TelemetryPort}/stats")
             $req.Method = 'GET'
-            $req.Timeout = 400
-            $req.ReadWriteTimeout = 400
+            $req.Timeout = 450
+            $req.ReadWriteTimeout = 450
             $req.Proxy = $null
             $req.KeepAlive = $false
             $resp = $req.GetResponse()
@@ -96,12 +141,15 @@ function Get-TrainingActiveReason {
             $snap = $serializer.DeserializeObject($body)
             if ($snap -and $snap.ContainsKey('trainingStatus') -and $snap['trainingStatus']) {
                 $ts = $snap['trainingStatus']
+                Sync-ActiveModelFromStatus $ts
+                $contArmed = ($ts.ContainsKey('continuousEnabled') -and [bool]$ts['continuousEnabled'])
                 $st = if ($ts.ContainsKey('state') -and $ts['state']) { ([string]$ts['state']).Trim().ToLowerInvariant() } else { 'idle' }
-                if ($st -eq 'running' -or $st -eq 'evaluating') {
+                if ($contArmed -or $st -eq 'running' -or $st -eq 'evaluating') {
                     $stage = if ($ts.ContainsKey('stage') -and $ts['stage']) { ": $($ts['stage'])" } else { '' }
                     return "LoRA training is currently active on ServerPC ($st$stage)"
                 }
             }
+            break
         } catch { }
     }
     return $null
@@ -116,6 +164,8 @@ if (Test-TcpPort '127.0.0.1' $Port 300) {
     $HostAddr = '192.168.137.1'
 } elseif (Test-TcpPort '192.168.1.29' $Port $ConnectMs) {
     $HostAddr = '192.168.1.29'
+} elseif (Test-TcpPort '100.68.207.44' $Port $ConnectMs) {
+    $HostAddr = '100.68.207.44'
 }
 $Url = "http://${HostAddr}:${Port}/api/chat"
 $TelemetryPort = 11435
@@ -435,10 +485,26 @@ function Write-TrainingSample([string]$Mode, [string]$SysPrompt, [string]$UsrPro
     } catch { }
 }
 
+function Get-ActiveModelGeneration {
+    $amPath = Join-Path (Join-Path $PSScriptRoot 'state') 'active-model.json'
+    if (Test-Path -LiteralPath $amPath) {
+        try {
+            $am = $serializer.DeserializeObject((Get-Content -LiteralPath $amPath -Raw -Encoding UTF8))
+            $ver = if ($am -and $am.ContainsKey('version') -and $am['version']) { [string]$am['version'] } else { 'base' }
+            $dig = if ($am -and $am.ContainsKey('digest') -and $am['digest']) { ([string]$am['digest']) -replace '^sha256:', '' } else { '' }
+            if ($dig.Length -gt 12) { $dig = $dig.Substring(0, 12) }
+            if (-not [string]::IsNullOrWhiteSpace($dig)) { return "${ver}@${dig}" }
+            return $ver
+        } catch { }
+    }
+    return 'base'
+}
+
 function Get-PromptHash([string]$Mdl, [string]$Sys, [string]$Usr) {
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try {
-        $raw = [Text.Encoding]::UTF8.GetBytes("$($Mdl.Length):$Mdl|$($Sys.Length):$Sys|$($Usr.Length):$Usr")
+        $modelGen = Get-ActiveModelGeneration
+        $raw = [Text.Encoding]::UTF8.GetBytes("v3|$($Mdl.Length):$Mdl@$modelGen|$($Sys.Length):$Sys|$($Usr.Length):$Usr")
         $hashBytes = $sha.ComputeHash($raw)
         return ([BitConverter]::ToString($hashBytes) -replace '-', '').ToLowerInvariant()
     } finally {

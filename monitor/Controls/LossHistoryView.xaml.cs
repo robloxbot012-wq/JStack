@@ -1,0 +1,620 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using LocalAideMonitor.Services;
+
+namespace LocalAideMonitor.Controls;
+
+public partial class LossHistoryView : UserControl
+{
+    private StatsPoller? _poller;
+    private bool _latestRunOnly;
+    private CombinedLossSeries _currentSeries = new();
+
+    private const double PadL = 52;
+    private const double PadR = 16;
+    private const double PadT = 22;
+    private const double PadB = 26;
+    private double _plotW;
+    private double _plotH;
+    private double _yMin;
+    private double _yMax = 2.5;
+    private int _xSpan = 1;
+    private Line? _hoverLine;
+    private Ellipse? _hoverTrainDot;
+    private Ellipse? _hoverTestDot;
+
+    public event Action? PopOutRequested;
+
+    public bool ShowPopOutButton
+    {
+        get => PopOutButton != null && PopOutButton.Visibility == Visibility.Visible;
+        set
+        {
+            if (PopOutButton != null)
+                PopOutButton.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    public LossHistoryView()
+    {
+        InitializeComponent();
+        Loaded += async (_, _) =>
+        {
+            if (_poller != null)
+                await RefreshFromServerAsync();
+        };
+    }
+
+    public void AttachPoller(StatsPoller poller)
+    {
+        _poller = poller;
+        if (IsLoaded)
+            RenderFromStore();
+    }
+
+    public void NotifyLiveUpdate()
+    {
+        if (!IsLoaded || !IsVisible || _poller == null) return;
+        Dispatcher.BeginInvoke(new Action(RenderFromStore));
+    }
+
+    public async Task RefreshFromServerAsync()
+    {
+        if (_poller == null || !IsLoaded) return;
+        if (RefreshButton != null) RefreshButton.IsEnabled = false;
+        try
+        {
+            await _poller.SyncLossHistoryAsync();
+        }
+        catch { }
+        finally
+        {
+            if (RefreshButton != null) RefreshButton.IsEnabled = true;
+        }
+        RenderFromStore();
+    }
+
+    public void RenderFromStore()
+    {
+        if (!IsLoaded || _poller == null || BigLossCanvas == null) return;
+
+        bool promotedOnly = PromotedOnlyCheck?.IsChecked == true;
+        var history = _poller.LossHistory.GetSnapshot();
+        _currentSeries = LossHistoryStore.BuildCombinedSeries(
+            history,
+            latestOnly: _latestRunOnly,
+            promotedOnly: promotedOnly,
+            movingAvgWindow: 5);
+        var d = _currentSeries.Diagnosis;
+
+        string scopeTag = _latestRunOnly
+            ? "latest saved run"
+            : $"all {d.SessionCount} {(promotedOnly ? "promoted " : "")}saved run(s)";
+        SubtitleText.Text = $"Showing {scopeTag} • {d.TotalTrainSteps} cumulative train steps • {d.TotalTestEvals} testing loss evals";
+        FooterStatusText.Text = $"Saved JSON: {_poller.LossHistory.StoragePath}";
+
+        // Diagnosis banner
+        DiagnosisBadgeText.Text = d.Status.ToUpperInvariant();
+        DiagnosisExplanationText.Text = d.Explanation;
+        (Color badgeBg, Color borderCol) = d.Severity switch
+        {
+            "healthy" => (Color.FromRgb(35, 134, 54), Color.FromRgb(46, 160, 67)),
+            "danger" => (Color.FromRgb(218, 54, 51), Color.FromRgb(248, 81, 73)),
+            "warn" => (Color.FromRgb(158, 106, 3), Color.FromRgb(210, 153, 34)),
+            "info" => (Color.FromRgb(31, 111, 235), Color.FromRgb(88, 166, 255)),
+            _ => (Color.FromRgb(48, 54, 61), Color.FromRgb(48, 54, 61))
+        };
+        DiagnosisBadge.Background = new SolidColorBrush(badgeBg);
+        DiagnosisBanner.BorderBrush = new SolidColorBrush(borderCol);
+
+        // KPI cards
+        KpiTrainLoss.Text = d.LatestTrainSmoothed.HasValue ? d.LatestTrainSmoothed.Value.ToString("F4") : "—";
+        KpiTrainSub.Text = d.StartTrainSmoothed.HasValue && d.LatestTrainRaw.HasValue
+            ? $"Start {d.StartTrainSmoothed.Value:F4} • Raw {d.LatestTrainRaw.Value:F4}"
+            : "Waiting for train steps";
+
+        KpiTestLoss.Text = d.LatestTestLoss.HasValue ? d.LatestTestLoss.Value.ToString("F4") : "—";
+        if (d.StartTestLoss.HasValue && d.LatestTestLoss.HasValue)
+        {
+            double delta = d.LatestTestLoss.Value - d.StartTestLoss.Value;
+            KpiTestSub.Text = $"Start {d.StartTestLoss.Value:F4} • {delta:+0.0000;-0.0000}";
+        }
+        else
+        {
+            KpiTestSub.Text = "Waiting for test evals";
+        }
+
+        KpiBestTest.Text = d.BestTestLoss.HasValue ? d.BestTestLoss.Value.ToString("F4") : "—";
+        if (d.BestTestLoss.HasValue && d.LatestTestLoss.HasValue)
+        {
+            double rise = d.LatestTestLoss.Value - d.BestTestLoss.Value;
+            KpiBestSub.Text = $"Step {d.BestTestGlobalStep} • +{Math.Max(0, rise):F4} vs latest";
+        }
+        else
+        {
+            KpiBestSub.Text = "No test evals yet";
+        }
+
+        KpiGap.Text = d.GapTestMinusTrain.HasValue ? $"{d.GapTestMinusTrain.Value:+0.0000;-0.0000}" : "—";
+        KpiGapSub.Text = d.GapTestMinusTrain.HasValue
+            ? (d.GapTestMinusTrain.Value > 0.25 ? "Test > Train (check overfit)" : "Test <= Train (healthy/tight)")
+            : "Need both train & test";
+
+        KpiHistory.Text = $"{d.TotalTrainSteps} steps";
+        KpiHistorySub.Text = $"{d.SessionCount} run(s) • {d.TotalTestEvals} test eval(s)";
+
+        DrawBigChart();
+    }
+
+    private void DrawBigChart()
+    {
+        if (!IsLoaded || BigLossCanvas == null) return;
+
+        BigLossCanvas.Children.Clear();
+        _hoverLine = null;
+        _hoverTrainDot = null;
+        _hoverTestDot = null;
+
+        double totalW = BigLossCanvas.ActualWidth;
+        double totalH = BigLossCanvas.ActualHeight;
+        if (totalW < 100 || totalH < 80) return;
+
+        _plotW = totalW - PadL - PadR;
+        _plotH = totalH - PadT - PadB;
+        if (_plotW < 40 || _plotH < 40) return;
+
+        var rawTrain = _currentSeries.RawTrainLosses;
+        var smoothTrain = _currentSeries.SmoothedTrainLosses;
+        var testPts = _currentSeries.TestPoints;
+
+        if (rawTrain.Count == 0 && testPts.Count == 0)
+        {
+            var empty = new TextBlock
+            {
+                Text = "No saved training or testing loss data matching this filter yet.",
+                FontSize = 13,
+                Foreground = new SolidColorBrush(Color.FromRgb(139, 148, 158))
+            };
+            Canvas.SetLeft(empty, PadL + 20);
+            Canvas.SetTop(empty, PadT + _plotH / 2 - 10);
+            BigLossCanvas.Children.Add(empty);
+            return;
+        }
+
+        // Compute shared Y range across both curves
+        var allVals = new List<double>(rawTrain.Count + testPts.Count);
+        allVals.AddRange(rawTrain);
+        allVals.AddRange(testPts.Select(t => t.Loss));
+        double minVal = allVals.Min();
+        double maxVal = allVals.Max();
+        double spanY = Math.Max(0.2, maxVal - minVal);
+        _yMin = Math.Max(0.0, Math.Floor((minVal - spanY * 0.12) * 10.0) / 10.0);
+        _yMax = Math.Ceiling((maxVal + spanY * 0.12) * 10.0) / 10.0;
+        if (_yMax - _yMin < 0.2) _yMax = _yMin + 0.5;
+
+        int maxTestStep = testPts.Count > 0 ? testPts.Max(t => t.GlobalIndex) : 0;
+        _xSpan = Math.Max(1, Math.Max(rawTrain.Count - 1, maxTestStep));
+
+        // 1. Horizontal gridlines & Y-axis labels
+        var gridBrush = new SolidColorBrush(Color.FromArgb(45, 139, 148, 158));
+        var labelBrush = new SolidColorBrush(Color.FromRgb(139, 148, 158));
+        for (int i = 0; i <= 5; i++)
+        {
+            double frac = i / 5.0;
+            double y = PadT + frac * _plotH;
+            double val = _yMax - frac * (_yMax - _yMin);
+            BigLossCanvas.Children.Add(new Line
+            {
+                X1 = PadL,
+                Y1 = y,
+                X2 = PadL + _plotW,
+                Y2 = y,
+                Stroke = gridBrush,
+                StrokeThickness = 1
+            });
+            var lbl = new TextBlock
+            {
+                Text = val.ToString("F2"),
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 10.5,
+                Foreground = labelBrush
+            };
+            Canvas.SetLeft(lbl, 4);
+            Canvas.SetTop(lbl, y - 7);
+            BigLossCanvas.Children.Add(lbl);
+        }
+
+        // 2. Session/version dividers + AA Intelligence score badges
+        var boundBrush = new SolidColorBrush(Color.FromArgb(95, 139, 148, 158));
+        var promoBrush = new SolidColorBrush(Color.FromArgb(145, 63, 185, 80));
+        foreach (var b in _currentSeries.SessionBoundaries)
+        {
+            double x = MapX(b.GlobalIndex);
+            if (b.GlobalIndex > 0)
+            {
+                BigLossCanvas.Children.Add(new Line
+                {
+                    X1 = x,
+                    Y1 = PadT,
+                    X2 = x,
+                    Y2 = PadT + _plotH,
+                    Stroke = b.Promoted ? promoBrush : boundBrush,
+                    StrokeThickness = 1.15,
+                    StrokeDashArray = new DoubleCollection { 4, 4 }
+                });
+            }
+
+            string badgeText = b.AaScore.HasValue
+                ? $"{b.Label} • AA {b.AaScore.Value:0.#}"
+                : b.Label;
+            var tagBorder = new Border
+            {
+                Background = new SolidColorBrush(b.Promoted ? Color.FromArgb(190, 22, 54, 32) : Color.FromArgb(180, 28, 33, 40)),
+                BorderBrush = new SolidColorBrush(b.Promoted ? Color.FromRgb(46, 160, 67) : Color.FromRgb(48, 54, 61)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(5, 1, 5, 1),
+                Child = new TextBlock
+                {
+                    Text = badgeText,
+                    FontFamily = new FontFamily("Consolas"),
+                    FontSize = 9.5,
+                    Foreground = b.Promoted ? new SolidColorBrush(Color.FromRgb(63, 185, 80)) : labelBrush
+                }
+            };
+            Canvas.SetLeft(tagBorder, Math.Clamp(x + 4, PadL + 2, Math.Max(PadL + 2, PadL + _plotW - 140)));
+            Canvas.SetTop(tagBorder, 2);
+            BigLossCanvas.Children.Add(tagBorder);
+        }
+
+        // 3. Best testing loss reference line
+        if (_currentSeries.Diagnosis.BestTestLoss.HasValue)
+        {
+            double bestY = MapY(_currentSeries.Diagnosis.BestTestLoss.Value);
+            BigLossCanvas.Children.Add(new Line
+            {
+                X1 = PadL,
+                Y1 = bestY,
+                X2 = PadL + _plotW,
+                Y2 = bestY,
+                Stroke = new SolidColorBrush(Color.FromArgb(150, 63, 185, 80)),
+                StrokeThickness = 1.2,
+                StrokeDashArray = new DoubleCollection { 6, 4 }
+            });
+            var bestTag = new TextBlock
+            {
+                Text = $"best test {_currentSeries.Diagnosis.BestTestLoss.Value:F4}",
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 10,
+                Foreground = new SolidColorBrush(Color.FromRgb(63, 185, 80))
+            };
+            Canvas.SetLeft(bestTag, PadL + _plotW - 120);
+            Canvas.SetTop(bestTag, Math.Max(PadT + 2, bestY - 15));
+            BigLossCanvas.Children.Add(bestTag);
+        }
+
+        // 4. Shaded generalization gap polygon
+        if (smoothTrain.Count >= 2 && testPts.Count >= 2)
+        {
+            var upperPts = new List<Point>();
+            var lowerPts = new List<Point>();
+            foreach (var tp in testPts)
+            {
+                int idx = Math.Clamp(tp.GlobalIndex, 0, smoothTrain.Count - 1);
+                double x = MapX(tp.GlobalIndex);
+                upperPts.Add(new Point(x, MapY(smoothTrain[idx])));
+                lowerPts.Add(new Point(x, MapY(tp.Loss)));
+            }
+            var poly = new Polygon
+            {
+                Fill = new SolidColorBrush(Color.FromArgb(26, 57, 208, 216)),
+                StrokeThickness = 0
+            };
+            foreach (var p in upperPts) poly.Points.Add(p);
+            for (int i = lowerPts.Count - 1; i >= 0; i--) poly.Points.Add(lowerPts[i]);
+            BigLossCanvas.Children.Add(poly);
+        }
+
+        // 5. Raw per-step Training Loss trace
+        if (ShowRawCheck?.IsChecked == true && rawTrain.Count >= 2)
+        {
+            var pts = new List<Point>(rawTrain.Count);
+            for (int i = 0; i < rawTrain.Count; i++)
+                pts.Add(new Point(MapX(i), MapY(rawTrain[i])));
+
+            BigLossCanvas.Children.Add(new Polyline
+            {
+                Points = new PointCollection(pts),
+                Stroke = new SolidColorBrush(Color.FromArgb(95, 188, 140, 255)),
+                StrokeThickness = 1.25
+            });
+        }
+
+        // 6. Smoothed Training Loss curve
+        if (ShowSmoothCheck?.IsChecked == true && smoothTrain.Count >= 2)
+        {
+            var pts = new List<Point>(smoothTrain.Count);
+            for (int i = 0; i < smoothTrain.Count; i++)
+                pts.Add(new Point(MapX(i), MapY(smoothTrain[i])));
+
+            BigLossCanvas.Children.Add(new System.Windows.Shapes.Path
+            {
+                Data = BuildSmoothPath(pts),
+                Stroke = new SolidColorBrush(Color.FromRgb(188, 140, 255)),
+                StrokeThickness = 2.4
+            });
+        }
+
+        // 7. Testing Loss curve + round markers
+        if (testPts.Count > 0)
+        {
+            var tScreen = testPts.Select(tp => new Point(MapX(tp.GlobalIndex), MapY(tp.Loss))).ToList();
+            if (tScreen.Count >= 2)
+            {
+                BigLossCanvas.Children.Add(new System.Windows.Shapes.Path
+                {
+                    Data = BuildSmoothPath(tScreen),
+                    Stroke = new SolidColorBrush(Color.FromRgb(57, 208, 216)),
+                    StrokeThickness = 2.5
+                });
+            }
+
+            var cyanBrush = new SolidColorBrush(Color.FromRgb(57, 208, 216));
+            var darkStroke = new SolidColorBrush(Color.FromRgb(13, 17, 23));
+            foreach (var p in tScreen)
+            {
+                var dot = new Ellipse
+                {
+                    Width = 8,
+                    Height = 8,
+                    Fill = cyanBrush,
+                    Stroke = darkStroke,
+                    StrokeThickness = 1.5
+                };
+                Canvas.SetLeft(dot, p.X - 4);
+                Canvas.SetTop(dot, p.Y - 4);
+                BigLossCanvas.Children.Add(dot);
+            }
+        }
+
+        // 8. X-axis step ticks
+        int tickCount = Math.Min(6, Math.Max(2, _xSpan));
+        for (int i = 0; i <= tickCount; i++)
+        {
+            double frac = i / (double)tickCount;
+            int stepVal = (int)Math.Round(frac * _xSpan);
+            double x = PadL + frac * _plotW;
+            var lbl = new TextBlock
+            {
+                Text = $"step {stepVal}",
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 10,
+                Foreground = labelBrush
+            };
+            Canvas.SetLeft(lbl, Math.Clamp(x - 18, PadL, PadL + _plotW - 44));
+            Canvas.SetTop(lbl, PadT + _plotH + 6);
+            BigLossCanvas.Children.Add(lbl);
+        }
+
+        // 9. Interactive crosshair elements
+        _hoverLine = new Line
+        {
+            Y1 = PadT,
+            Y2 = PadT + _plotH,
+            Stroke = new SolidColorBrush(Color.FromArgb(140, 240, 246, 252)),
+            StrokeThickness = 1,
+            StrokeDashArray = new DoubleCollection { 3, 3 },
+            Visibility = Visibility.Collapsed
+        };
+        _hoverTrainDot = new Ellipse
+        {
+            Width = 8,
+            Height = 8,
+            Fill = new SolidColorBrush(Color.FromRgb(188, 140, 255)),
+            Stroke = Brushes.White,
+            StrokeThickness = 1.5,
+            Visibility = Visibility.Collapsed
+        };
+        _hoverTestDot = new Ellipse
+        {
+            Width = 10,
+            Height = 10,
+            Fill = new SolidColorBrush(Color.FromRgb(57, 208, 216)),
+            Stroke = Brushes.White,
+            StrokeThickness = 1.5,
+            Visibility = Visibility.Collapsed
+        };
+        BigLossCanvas.Children.Add(_hoverLine);
+        BigLossCanvas.Children.Add(_hoverTrainDot);
+        BigLossCanvas.Children.Add(_hoverTestDot);
+    }
+
+    private double MapX(int step)
+    {
+        double frac = _xSpan > 0 ? Math.Clamp(step / (double)_xSpan, 0.0, 1.0) : 0.0;
+        return PadL + frac * _plotW;
+    }
+
+    private double MapY(double val)
+    {
+        double frac = (_yMax > _yMin) ? Math.Clamp((val - _yMin) / (_yMax - _yMin), 0.0, 1.0) : 0.0;
+        return PadT + (1.0 - frac) * _plotH;
+    }
+
+    private static PathGeometry BuildSmoothPath(List<Point> pts)
+    {
+        var fig = new PathFigure { StartPoint = pts[0], IsClosed = false };
+        if (pts.Count == 2)
+        {
+            fig.Segments.Add(new LineSegment(pts[1], true));
+        }
+        else
+        {
+            for (int i = 0; i < pts.Count - 1; i++)
+            {
+                var p0 = i > 0 ? pts[i - 1] : pts[i];
+                var p1 = pts[i];
+                var p2 = pts[i + 1];
+                var p3 = i + 2 < pts.Count ? pts[i + 2] : p2;
+
+                var cp1 = new Point(p1.X + (p2.X - p0.X) / 6.0, p1.Y + (p2.Y - p0.Y) / 6.0);
+                var cp2 = new Point(p2.X - (p3.X - p1.X) / 6.0, p2.Y - (p3.Y - p1.Y) / 6.0);
+                fig.Segments.Add(new BezierSegment(cp1, cp2, p2, true));
+            }
+        }
+        var geo = new PathGeometry();
+        geo.Figures.Add(fig);
+        return geo;
+    }
+
+    public string? ExportPngToFile(string? tag = null)
+    {
+        try
+        {
+            if (ChartExportContainer == null || ChartExportContainer.ActualWidth < 50 || ChartExportContainer.ActualHeight < 50)
+                return null;
+
+            HideHover();
+            ChartExportContainer.UpdateLayout();
+            double dpi = 192.0;
+            double scale = dpi / 96.0;
+            int w = Math.Max(1, (int)Math.Ceiling(ChartExportContainer.ActualWidth * scale));
+            int h = Math.Max(1, (int)Math.Ceiling(ChartExportContainer.ActualHeight * scale));
+            var rtb = new RenderTargetBitmap(w, h, dpi, dpi, PixelFormats.Pbgra32);
+            rtb.Render(ChartExportContainer);
+
+            var dir = System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                "local-aide", "state", "graphs");
+            Directory.CreateDirectory(dir);
+            string prefix = string.IsNullOrWhiteSpace(tag) ? "loss-graph" : $"loss-graph-{tag}";
+            var outPath = System.IO.Path.Combine(dir, $"{prefix}-{DateTime.Now:yyyyMMdd-HHmmss}.png");
+            var enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(rtb));
+            using (var fs = File.Create(outPath))
+            {
+                enc.Save(fs);
+            }
+            if (FooterStatusText != null)
+                FooterStatusText.Text = $"Saved PNG -> {outPath}";
+            return outPath;
+        }
+        catch (Exception ex)
+        {
+            if (FooterStatusText != null)
+                FooterStatusText.Text = $"PNG export failed: {ex.Message}";
+            return null;
+        }
+    }
+
+    private void BigLossCanvas_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (_hoverLine == null || _plotW < 20) return;
+        var pos = e.GetPosition(BigLossCanvas);
+        if (pos.X < PadL || pos.X > PadL + _plotW || pos.Y < PadT || pos.Y > PadT + _plotH)
+        {
+            HideHover();
+            return;
+        }
+
+        double frac = (pos.X - PadL) / _plotW;
+        int step = (int)Math.Round(frac * _xSpan);
+        double snapX = MapX(step);
+
+        _hoverLine.X1 = snapX;
+        _hoverLine.X2 = snapX;
+        _hoverLine.Visibility = Visibility.Visible;
+
+        string sessLbl = (step >= 0 && step < _currentSeries.StepSessionLabels.Count)
+            ? _currentSeries.StepSessionLabels[step]
+            : "";
+
+        string trainStr = "—";
+        if (_currentSeries.SmoothedTrainLosses.Count > 0)
+        {
+            int ti = Math.Clamp(step, 0, _currentSeries.SmoothedTrainLosses.Count - 1);
+            double sm = _currentSeries.SmoothedTrainLosses[ti];
+            double rw = _currentSeries.RawTrainLosses[ti];
+            trainStr = $"{sm:F4} (raw {rw:F4})";
+            if (_hoverTrainDot != null)
+            {
+                Canvas.SetLeft(_hoverTrainDot, MapX(ti) - 4);
+                Canvas.SetTop(_hoverTrainDot, MapY(sm) - 4);
+                _hoverTrainDot.Visibility = Visibility.Visible;
+            }
+        }
+
+        string testStr = "—";
+        if (_currentSeries.TestPoints.Count > 0)
+        {
+            var nearest = _currentSeries.TestPoints.OrderBy(tp => Math.Abs(tp.GlobalIndex - step)).First();
+            testStr = $"{nearest.Loss:F4} (@step {nearest.GlobalIndex})";
+            if (_hoverTestDot != null)
+            {
+                Canvas.SetLeft(_hoverTestDot, MapX(nearest.GlobalIndex) - 5);
+                Canvas.SetTop(_hoverTestDot, MapY(nearest.Loss) - 5);
+                _hoverTestDot.Visibility = Visibility.Visible;
+            }
+        }
+
+        HoverReadoutText.Text = $"Step {step}{(string.IsNullOrEmpty(sessLbl) ? "" : $" [{sessLbl}]")}  •  Train {trainStr}  •  Test {testStr}";
+    }
+
+    private void BigLossCanvas_MouseLeave(object sender, MouseEventArgs e) => HideHover();
+
+    private void HideHover()
+    {
+        if (_hoverLine != null) _hoverLine.Visibility = Visibility.Collapsed;
+        if (_hoverTrainDot != null) _hoverTrainDot.Visibility = Visibility.Collapsed;
+        if (_hoverTestDot != null) _hoverTestDot.Visibility = Visibility.Collapsed;
+        if (HoverReadoutText != null)
+            HoverReadoutText.Text = "Hover over graph to inspect exact step & testing loss";
+    }
+
+    private void BigLossCanvas_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        DrawBigChart();
+    }
+
+    private void PlotOption_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        DrawBigChart();
+    }
+
+    private void FilterOption_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        RenderFromStore();
+    }
+
+    private void AllRunsButton_Click(object sender, RoutedEventArgs e)
+    {
+        _latestRunOnly = false;
+        AllRunsButton.Background = new SolidColorBrush(Color.FromRgb(33, 38, 45));
+        LatestRunButton.Background = Brushes.Transparent;
+        RenderFromStore();
+    }
+
+    private void LatestRunButton_Click(object sender, RoutedEventArgs e)
+    {
+        _latestRunOnly = true;
+        LatestRunButton.Background = new SolidColorBrush(Color.FromRgb(33, 38, 45));
+        AllRunsButton.Background = Brushes.Transparent;
+        RenderFromStore();
+    }
+
+    private async void RefreshButton_Click(object sender, RoutedEventArgs e) => await RefreshFromServerAsync();
+    private void SavePngButton_Click(object sender, RoutedEventArgs e) => ExportPngToFile();
+    private void PopOutButton_Click(object sender, RoutedEventArgs e) => PopOutRequested?.Invoke();
+}

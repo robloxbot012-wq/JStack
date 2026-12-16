@@ -15,6 +15,7 @@ import {
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getMachineName, httpRequestJson, resolveOllamaEndpoint } from "./runtime-config.mjs";
@@ -35,10 +36,14 @@ const MODEL = "qwen4-35b-a3b:iq4xs";
 const MAX_SLOTS = 4;
 const SKIP_DIRS = new Set(["node_modules", ".git", "bin", "obj", "dist", ".venv", "venv", "__pycache__"]);
 
+const FALLBACK_CONFIG_PATH = join(homedir(), "local-aide", "swarm-config.json");
+
 export function loadSwarmConfig() {
-  try {
-    if (existsSync(CONFIG_PATH)) return JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
-  } catch {}
+  for (const cfgPath of [CONFIG_PATH, FALLBACK_CONFIG_PATH]) {
+    try {
+      if (existsSync(cfgPath)) return JSON.parse(readFileSync(cfgPath, "utf8"));
+    } catch {}
+  }
   return {
     localAgentsFirst: 4,
     modelLadder: [
@@ -53,9 +58,26 @@ export function loadSwarmConfig() {
     ],
     tiersBelowOrchestrator: 1,
     agent: {
-      maxSteps: 30,
-      maxMinutes: 20,
-      commandAllowList: ["dotnet build", "dotnet test", "npm test", "npm run", "node", "python -m pytest", "pytest", "git status", "git diff"],
+      maxSteps: 60,
+      maxMinutes: 30,
+      commandAllowList: [
+        "dotnet build",
+        "dotnet test",
+        "npm test",
+        "npm run",
+        "node",
+        "npx",
+        "python -m pytest",
+        "python -m py_compile",
+        "pytest",
+        "powershell -NoProfile -Command",
+        "pwsh",
+        "cargo check",
+        "cargo test",
+        "go test",
+        "git status",
+        "git diff",
+      ],
     },
   };
 }
@@ -136,44 +158,122 @@ export function isPathOwned(workspace, absPath, owns) {
   return false;
 }
 
-const FORBIDDEN_CMD_RE = /[;&|><`\r\n]|\$\(|(^|\s)(rm|del|erase|rmdir|rd|remove-item|curl|wget|invoke-webrequest|iwr|irm|ssh|scp|powershell|pwsh|cmd)(\s|$)/i;
+const UNQUOTED_SHELL_OP_RE = /([;&|><`]|[$]\()/;
+const BLOCKED_BIN_RE = /(?:^|\s)(rm|del|erase|rmdir|rd|remove-item|curl|wget|invoke-webrequest|iwr|irm|ssh|scp|cmd)(?=$|\s)/i;
+const BLOCKED_SHELL_BIN_RE = /(?:^|\s)(powershell|pwsh)(?=$|\s)/i;
+const BLOCKED_INLINE_PS_RE = /(?:^|[\s;|&"'()])(remove-item|invoke-webrequest|iwr|irm|curl|wget|rm|del|erase|rmdir|rd|ssh|scp|cmd\.exe)(?=$|[\s;|&"'()])/i;
 
-export function validateCommand(command, allowList) {
-  const cmd = String(command || "").trim();
-  if (!cmd) return { ok: false, reason: "Empty command" };
-  if (FORBIDDEN_CMD_RE.test(cmd)) {
-    return { ok: false, reason: "Command contains forbidden operator or blocked executable" };
-  }
-  const lower = cmd.toLowerCase();
-  const allowed = (allowList || []).some((prefix) => {
-    const p = String(prefix || "").trim().toLowerCase();
-    return p && (lower === p || lower.startsWith(p + " "));
-  });
-  if (!allowed) {
-    return { ok: false, reason: `Command not in allow-list: [${(allowList || []).join(", ")}]` };
-  }
-  return { ok: true };
-}
-
-function splitArgs(cmd) {
-  const out = [];
-  let cur = "";
+function scanUnquotedCommand(cmd) {
+  let unquoted = "";
   let quote = null;
   for (let i = 0; i < cmd.length; i++) {
     const c = cmd[i];
     if (quote) {
-      if (c === quote) quote = null;
-      else cur += c;
+      if (c === "\\" && cmd[i + 1] === quote) {
+        i++;
+      } else if (c === "\\" && cmd[i + 1] === "\\" && cmd[i + 2] === quote) {
+        i++;
+      } else if (c === quote) {
+        quote = null;
+        unquoted += " ";
+      }
     } else if (c === '"' || c === "'") {
       quote = c;
-    } else if (/\s/.test(c)) {
-      if (cur) { out.push(cur); cur = ""; }
+      unquoted += " ";
     } else {
-      cur += c;
+      unquoted += c;
     }
   }
-  if (cur) out.push(cur);
+  return { unquoted, unclosedQuote: quote };
+}
+
+export function validateCommand(command, allowList) {
+  const cmd = String(command || "").trim();
+  if (!cmd) return { ok: false, reason: "Empty command" };
+  if (/[\r\n]/.test(cmd)) {
+    return { ok: false, reason: "Command contains forbidden newline character" };
+  }
+  const lower = cmd.toLowerCase();
+  const matchedPrefix = (allowList || [])
+    .map((p) => String(p || "").trim())
+    .find((p) => p && (lower === p.toLowerCase() || lower.startsWith(p.toLowerCase() + " ")));
+  if (!matchedPrefix) {
+    return {
+      ok: false,
+      reason: `Command does not start with an allowed prefix: [${(allowList || []).join(", ")}]`,
+    };
+  }
+  const { unquoted, unclosedQuote } = scanUnquotedCommand(cmd);
+  if (unclosedQuote) {
+    return { ok: false, reason: `Command has unclosed ${unclosedQuote} quote` };
+  }
+  const opMatch = unquoted.match(UNQUOTED_SHELL_OP_RE);
+  if (opMatch) {
+    return {
+      ok: false,
+      reason: `Command contains forbidden unquoted shell operator "${opMatch[1]}" (quote inline code arguments or run a single command)`,
+    };
+  }
+  const binMatch = unquoted.match(BLOCKED_BIN_RE);
+  if (binMatch) {
+    return { ok: false, reason: `Command contains blocked executable "${binMatch[1]}"` };
+  }
+  const isPsPrefix = /^(powershell|pwsh)(\s|$)/i.test(matchedPrefix);
+  if (!isPsPrefix) {
+    const shMatch = unquoted.match(BLOCKED_SHELL_BIN_RE);
+    if (shMatch) {
+      return { ok: false, reason: `Command contains blocked shell executable "${shMatch[1]}"` };
+    }
+  } else {
+    const psDangerous = cmd.match(BLOCKED_INLINE_PS_RE);
+    if (psDangerous) {
+      return { ok: false, reason: `PowerShell command contains blocked destructive/network cmdlet "${psDangerous[1]}"` };
+    }
+  }
+  return { ok: true };
+}
+
+export function splitArgs(cmd) {
+  const out = [];
+  let cur = "";
+  let quote = null;
+  let hasToken = false;
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i];
+    if (quote) {
+      if (c === "\\" && cmd[i + 1] === quote) {
+        cur += quote;
+        i++;
+      } else if (c === "\\" && cmd[i + 1] === "\\" && cmd[i + 2] === quote) {
+        cur += "\\";
+        i++;
+      } else if (c === quote) {
+        quote = null;
+      } else {
+        cur += c;
+      }
+    } else if (c === '"' || c === "'") {
+      quote = c;
+      hasToken = true;
+    } else if (/\s/.test(c)) {
+      if (hasToken) {
+        out.push(cur);
+        cur = "";
+        hasToken = false;
+      }
+    } else {
+      cur += c;
+      hasToken = true;
+    }
+  }
+  if (hasToken) out.push(cur);
   return out;
+}
+
+export function isToolResultErrorOrEmpty(toolOut) {
+  const s = String(toolOut ?? "").trim();
+  if (!s) return true;
+  return /^(Error:|Disallowed|Command not allowed|No matches|\(no matches\)|\[\]|exit=[1-9]\d*\b)/i.test(s);
 }
 
 export function executeTool(toolName, args, ctx) {
@@ -209,12 +309,12 @@ export function executeTool(toolName, args, ctx) {
     const dir = resolveInsideWorkspace(workspace, args?.dir || ".");
     const pattern = String(args?.pattern || "").trim();
     if (!pattern) return "Error: empty search pattern";
-    const rg = spawnSync("rg", ["-n", "--max-count", "100", "--no-heading", "--fixed-strings", pattern, dir], {
+    const rg = spawnSync("rg", ["-n", "--max-count", "100", "--no-heading", "--fixed-strings", "--", pattern, dir], {
       encoding: "utf8",
       timeout: 15000,
       windowsHide: true,
     });
-    if (!rg.error) {
+    if (!rg.error && (rg.status === 0 || rg.status === 1)) {
       const txt = (rg.stdout || "").trim();
       return txt ? txt.split(/\r?\n/).slice(0, 100).join("\n") : "(no matches)";
     }
@@ -626,8 +726,8 @@ function recordTelemetryFinish(endpoint, state, totalPromptTok, totalCompTok, la
 export async function runAgentJob(jobFile) {
   const state = JSON.parse(readFileSync(jobFile, "utf8"));
   const cfg = loadSwarmConfig();
-  const maxSteps = Math.max(1, Number(state.maxSteps || cfg.agent?.maxSteps || 30));
-  const maxMinutes = Math.max(1, Number(state.maxMinutes || cfg.agent?.maxMinutes || 20));
+  const maxSteps = Math.max(1, Number(state.maxSteps || cfg.agent?.maxSteps || 60));
+  const maxMinutes = Math.max(1, Number(state.maxMinutes || cfg.agent?.maxMinutes || 30));
   const allowList = Array.isArray(cfg.agent?.commandAllowList) ? cfg.agent.commandAllowList : [];
   const startMs = Date.now();
   const deadlineMs = startMs + maxMinutes * 60 * 1000;
@@ -636,6 +736,7 @@ export async function runAgentJob(jobFile) {
   state.step = 0;
   state.maxSteps = maxSteps;
   state.filesChanged = state.filesChanged || [];
+  state.recentActions = Array.isArray(state.recentActions) ? state.recentActions : [];
   state.lastAction = "starting";
   saveState(jobFile, state);
 
@@ -658,7 +759,7 @@ export async function runAgentJob(jobFile) {
   const slot = await acquireSlot(deadlineMs);
   if (!slot) {
     state.status = "error";
-    state.error = "Timed out waiting for one of the 3 local qwen4 slots";
+    state.error = "Timed out waiting for one of the 4 local qwen4 slots";
     saveState(jobFile, state);
     return state;
   }
@@ -686,7 +787,7 @@ export async function runAgentJob(jobFile) {
         `Workspace root: ${resolve(state.workspace)}`,
         `Owned paths you may write/edit: ${owns.length ? owns.join(", ") : "(read-only — no write paths owned)"}`,
         `Allowed run_command prefixes: ${allowList.join(", ")}`,
-        `Rules: You are built to handle long, tedious, multi-file tasks thoroughly with 0 cloud tokens. Inspect files using tools, make complete edits ONLY to owned paths, verify with an allowed run_command when appropriate, never repeat a blocked or empty tool call more than twice, and call finish(summary) as soon as the task is complete.`,
+        `Rules: You are built to handle long, tedious, multi-file tasks thoroughly with 0 cloud tokens. Inspect files using tools, make complete edits ONLY to owned paths, verify with an allowed run_command when appropriate (run_command uses shell=false, so pass a single command starting with an allowed prefix and quote inline code arguments cleanly), NEVER repeat a failed, blocked, or empty tool call (if search returns "(no matches)" or a command fails, move on immediately), and call finish(summary) as soon as the task is complete.`,
       ].join("\n"),
     },
     { role: "user", content: String(state.prompt || "") },
@@ -695,8 +796,9 @@ export async function runAgentJob(jobFile) {
   let totalPromptTok = 0;
   let totalCompTok = 0;
   let lastTps = 0;
-  let lastFailSig = "";
-  let repeatFailCount = 0;
+  let consecutiveFailCount = 0;
+  const callSigCounts = new Map();
+  const callSigLastFail = new Map();
   const ctx = { workspace: state.workspace, owns, allowList, filesChanged: state.filesChanged };
 
   try {
@@ -761,6 +863,7 @@ export async function runAgentJob(jobFile) {
       }
 
       let finished = false;
+      let escalateLoopBreaker = false;
       for (const tc of toolCalls) {
         const fnName = tc?.function?.name || "";
         let fnArgs = tc?.function?.arguments ?? {};
@@ -779,42 +882,83 @@ export async function runAgentJob(jobFile) {
           summary: `${state.label}: ${state.lastAction}`,
         });
 
+        const callSig = `${fnName}:${JSON.stringify(fnArgs).slice(0, 500)}`;
+        const prevCount = callSigCounts.get(callSig) || 0;
+        const prevWasFail = callSigLastFail.get(callSig) === true;
         let result;
-        try {
-          result = executeTool(fnName, fnArgs, ctx);
-        } catch (err) {
-          result = `Error: ${err.message}`;
+        let shortCircuited = false;
+        if (fnName !== "finish" && ((prevCount >= 2 && prevWasFail) || prevCount >= 3)) {
+          shortCircuited = true;
+          result = `[LOOP-BREAKER] Refused to re-run identical ${fnName} call (already attempted ${prevCount} times with ${prevWasFail ? "error/empty result" : "identical result"}). STOP retrying this call. Use a different approach, proceed directly with editing your owned files, or call finish(summary) immediately if your work is complete.`;
+        } else {
+          try {
+            result = executeTool(fnName, fnArgs, ctx);
+          } catch (err) {
+            result = `Error: ${err.message}`;
+          }
         }
 
         if (typeof result === "string" && result.startsWith("__FINISH__:")) {
           state.status = "done";
           state.summary = result.slice("__FINISH__:".length).trim();
           state.lastAction = `step ${step}/${maxSteps}: finished`;
+          state.recentActions.push(`step ${step}: finish -> ok`);
+          if (state.recentActions.length > 6) state.recentActions = state.recentActions.slice(-6);
           finished = true;
           break;
         }
 
         let toolOut = String(result);
-        const isEmptyOrErr =
-          /^(Error:|Disallowed|Command not allowed|No matches|\(no matches\)|\[\])/i.test(toolOut.trim()) ||
-          toolOut.trim().length === 0;
-        const failSig = `${fnName}:${JSON.stringify(fnArgs).slice(0, 120)}`;
+        const isEmptyOrErr = shortCircuited || isToolResultErrorOrEmpty(toolOut);
+        callSigCounts.set(callSig, prevCount + 1);
+        callSigLastFail.set(callSig, isEmptyOrErr);
+
+        const actionEntry = `step ${step}: ${fnName}${targetHint ? " " + String(targetHint).slice(0, 50) : ""} -> ${shortCircuited ? "loop-blocked" : isEmptyOrErr ? "err/empty" : "ok"}`;
+        state.recentActions.push(actionEntry);
+        if (state.recentActions.length > 6) state.recentActions = state.recentActions.slice(-6);
+
+        if (!isEmptyOrErr && (fnName === "write_file" || fnName === "edit_file")) {
+          callSigCounts.clear();
+          callSigLastFail.clear();
+        }
+
         if (isEmptyOrErr) {
-          repeatFailCount = failSig === lastFailSig ? repeatFailCount + 1 : repeatFailCount + 1;
-          lastFailSig = failSig;
-          if (repeatFailCount >= 3) {
+          consecutiveFailCount++;
+          state.lastToolError = `${fnName}: ${toolOut.replace(/\s+/g, " ").trim().slice(0, 240)}`;
+          if (!shortCircuited && consecutiveFailCount >= 3 && consecutiveFailCount < 5) {
             toolOut +=
               "\n\n[LOOP-BREAKER] Multiple consecutive tool calls failed, were disallowed, or returned empty results. STOP retrying this lookup/command. Proceed directly with editing your owned files using the information you have, or call finish(summary) immediately if your file changes are already complete.";
-            repeatFailCount = 0;
+          }
+          if (consecutiveFailCount >= 5) {
+            escalateLoopBreaker = true;
           }
         } else {
-          repeatFailCount = 0;
-          lastFailSig = "";
+          consecutiveFailCount = 0;
         }
 
         messages.push({ role: "tool", content: toolOut });
       }
       if (finished) break;
+
+      const remaining = maxSteps - step;
+      const wrapUpAt = maxSteps >= 6 ? 3 : maxSteps >= 3 ? 1 : 0;
+      if (escalateLoopBreaker) {
+        messages.push({
+          role: "user",
+          content:
+            `[LOOP-BREAKER] You have hit ${consecutiveFailCount} consecutive failed, blocked, or empty tool calls. STOP retrying commands or searches immediately. Make any remaining edits to your owned files now, or call finish(summary) immediately summarizing what you completed and any blocker.`,
+        });
+      } else if (wrapUpAt > 0 && remaining === wrapUpAt) {
+        messages.push({
+          role: "user",
+          content: `[STEP BUDGET] Only ${remaining} step(s) remaining (${step}/${maxSteps}). Stop exploring or retrying commands. Finish any remaining edits to your owned files now and call finish(summary).`,
+        });
+      } else if (maxSteps >= 6 && remaining === 1) {
+        messages.push({
+          role: "user",
+          content: `[FINAL STEP] This is your final step (${maxSteps}/${maxSteps}). Call finish(summary) immediately summarizing what you changed and verified.`,
+        });
+      }
 
       if (step === maxSteps) {
         state.status = "error";

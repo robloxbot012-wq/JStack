@@ -105,10 +105,24 @@ export function normalizeForCache(text) {
     .trim();
 }
 
+export function getActiveModelGeneration() {
+  try {
+    const amPath = join(STATE_DIR, "active-model.json");
+    if (existsSync(amPath)) {
+      const am = JSON.parse(readFileSync(amPath, "utf8"));
+      const ver = String(am?.version || "base").trim() || "base";
+      const dig = String(am?.digest || "").replace(/^sha256:/i, "").trim().slice(0, 12);
+      return dig ? `${ver}@${dig}` : ver;
+    }
+  } catch {}
+  return "base";
+}
+
 export function getPromptHash(model, sys, usr) {
   const normSys = normalizeForCache(sys);
   const normUsr = normalizeForCache(usr);
-  const raw = `v2|${model.length}:${model}|${normSys.length}:${normSys}|${normUsr.length}:${normUsr}`;
+  const modelGen = getActiveModelGeneration();
+  const raw = `v3|${model.length}:${model}@${modelGen}|${normSys.length}:${normSys}|${normUsr.length}:${normUsr}`;
   return crypto.createHash("sha256").update(raw, "utf8").digest("hex");
 }
 

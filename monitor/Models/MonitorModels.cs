@@ -108,6 +108,21 @@ public sealed class TrainingStatus
     [JsonPropertyName("lastScore")] public double? LastScore { get; set; }
     [JsonPropertyName("activeVersion")] public string ActiveVersion { get; set; } = "base";
     [JsonPropertyName("pid")] public int? Pid { get; set; } = 0;
+    [JsonPropertyName("continuousEnabled")] public bool ContinuousEnabled { get; set; }
+    [JsonPropertyName("stopRequested")] public bool StopRequested { get; set; }
+    [JsonPropertyName("round")] public int Round { get; set; }
+    [JsonPropertyName("promotedCount")] public int PromotedCount { get; set; }
+    [JsonPropertyName("improvedSincePromote")] public int ImprovedSincePromote { get; set; }
+    [JsonPropertyName("testingLoss")] public double? TestingLoss { get; set; }
+    [JsonPropertyName("baseTestingLoss")] public double? BaseTestingLoss { get; set; }
+    [JsonPropertyName("bestTestingLoss")] public double? BestTestingLoss { get; set; }
+    [JsonPropertyName("liveTestingLoss")] public double? LiveTestingLoss { get; set; }
+    [JsonPropertyName("testingLossHistory")] public List<double> TestingLossHistory { get; set; } = new();
+    [JsonPropertyName("testingLossStepIndices")] public List<int> TestingLossStepIndices { get; set; } = new();
+    [JsonPropertyName("testRows")] public int TestRows { get; set; }
+    [JsonPropertyName("diskFreedGb")] public double DiskFreedGb { get; set; }
+    [JsonPropertyName("ollamaQwenTags")] public int OllamaQwenTags { get; set; } = 0;
+    [JsonPropertyName("activeModelDigest")] public string ActiveModelDigest { get; set; } = "";
 }
 
 public sealed class StatsSnapshot

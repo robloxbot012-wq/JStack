@@ -95,6 +95,18 @@ public partial class App : System.Windows.Application
                 Environment.Exit(2);
                 return;
             }
+            var lhJson = await http.GetStringAsync("http://127.0.0.1:11439/train/loss-history");
+            if (!lhJson.Contains("\"sessions\""))
+            {
+                Environment.Exit(3);
+                return;
+            }
+            // Verify WPF XAML initialization of MainWindow and LossHistoryWindow does not throw
+            using var poller = new StatsPoller(store);
+            var mw = new MainWindow(poller);
+            var lhw = new LossHistoryWindow(poller);
+            mw.Close();
+            lhw.Close();
             Environment.Exit(0);
         }
         catch
