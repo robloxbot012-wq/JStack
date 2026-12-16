@@ -1,9 +1,9 @@
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
-import net from "node:net";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isOllamaReachable } from "./runtime-config.mjs";
-import { getLocalAiDisabledReason } from "./training-guard.mjs";
+import { getGuardBypassReason } from "./training-guard.mjs";
+import { logHookBlock } from "./hook-audit.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = resolve(__dirname, "..");
@@ -14,13 +14,6 @@ const OPTOUT_TTL_MS = 2 * 60 * 60 * 1000;
 
 const platformIdx = process.argv.indexOf("--platform");
 const platform = platformIdx >= 0 ? process.argv[platformIdx + 1] : "antigravity";
-
-function inQuietHours() {
-  const now = new Date();
-  const utc8 = new Date(now.getTime() + 8 * 3600 * 1000);
-  const hm = utc8.getUTCHours() * 100 + utc8.getUTCMinutes();
-  return hm >= 30 && hm < 600;
-}
 
 function isOptOutText(text) {
   return /^\s*\/local-aide(\b|[\s,.;:!?]|$)/i.test(String(text || ""));
@@ -58,32 +51,14 @@ function emitAllow() {
   process.exit(0);
 }
 
-function emitDeny(reason) {
+function emitDeny(reason, tool = "", target = "") {
+  logHookBlock({ hook: "command", platform, tool, target, reason });
   if (platform === "cursor") {
     process.stdout.write(JSON.stringify({ permission: "deny", agent_message: reason, user_message: reason }) + "\n");
   } else {
     process.stdout.write(JSON.stringify({ decision: "deny", reason }) + "\n");
   }
   process.exit(0);
-}
-
-function checkPort(host, port, timeoutMs = 250) {
-  return new Promise((resolvePromise) => {
-    const sock = new net.Socket();
-    let done = false;
-    const finish = (ok) => {
-      if (!done) {
-        done = true;
-        sock.destroy();
-        resolvePromise(ok);
-      }
-    };
-    sock.setTimeout(timeoutMs);
-    sock.once("connect", () => finish(true));
-    sock.once("timeout", () => finish(false));
-    sock.once("error", () => finish(false));
-    sock.connect(port, host);
-  });
 }
 
 async function isServerUp() {
@@ -97,23 +72,32 @@ process.stdin.on("end", async () => {
   try {
     const payload = JSON.parse(raw || "{}");
     if (checkAndRecordOptout(payload)) return emitAllow();
-    if (await getLocalAiDisabledReason()) return emitAllow();
+    if (await getGuardBypassReason()) return emitAllow();
 
     const toolName = String(payload.toolCall?.name || payload.tool_name || "");
     const args = payload.toolCall?.args || payload.tool_input || payload.input || {};
     const cmdLine = String(args.CommandLine || args.command || "").trim();
 
-    if (/^(grep_search|Grep)$/i.test(toolName)) {
-      if (!(await isServerUp())) return emitAllow();
-      return emitDeny(
-        "Blocked grep_search/Grep: Use local_search(searchDir, pattern, prompt) so qwen4-35b-a3b:iq4xs searches and summarizes matches with zero cloud tokens."
-      );
+    // Allow lightweight file-name metadata lookups (find_by_name / Glob) directly
+    if (/^(find_by_name|Glob)$/i.test(toolName)) {
+      return emitAllow();
     }
 
-    if (/^(find_by_name|Glob)$/i.test(toolName)) {
+    if (/^(grep_search|Grep)$/i.test(toolName)) {
+      // Allow fast single-file grep without forcing an extra cloud turn
+      let searchPath = String(args.SearchPath || args.path || args.file_path || "").trim();
+      if (searchPath) {
+        const baseCwd = String(payload.cwd || payload.workspace_roots?.[0] || process.cwd());
+        if (!isAbsolute(searchPath)) searchPath = resolve(baseCwd, searchPath);
+        try {
+          if (existsSync(searchPath) && statSync(searchPath).isFile()) return emitAllow();
+        } catch {}
+      }
       if (!(await isServerUp())) return emitAllow();
       return emitDeny(
-        "Blocked find_by_name/Glob: Use local_repomap(dir) to map files and top-level symbols with zero cloud tokens."
+        "Blocked workspace-wide grep_search/Grep: Use local_search(searchDir, pattern, prompt) so qwen4-35b-a3b:iq4xs searches and summarizes matches with zero cloud tokens (single-file grep is allowed directly).",
+        toolName,
+        searchPath || String(args.Query || args.pattern || "")
       );
     }
 
@@ -125,21 +109,27 @@ process.stdin.on("end", async () => {
       if (/^\s*(rg|grep|findstr|Select-String)\b/i.test(cmdLine)) {
         if (!(await isServerUp())) return emitAllow();
         return emitDeny(
-          "Blocked shell search (rg/grep/findstr/Select-String): Use local_search(searchDir, pattern, prompt) to search locally and summarize with qwen4-35b-a3b:iq4xs."
+          "Blocked shell search (rg/grep/findstr/Select-String): Use local_search(searchDir, pattern, prompt) to search locally and summarize with qwen4-35b-a3b:iq4xs.",
+          toolName,
+          cmdLine
         );
       }
 
       if (/^\s*git\s+diff\b/i.test(cmdLine) && !/--(stat|name-only|name-status)\b/i.test(cmdLine)) {
         if (!(await isServerUp())) return emitAllow();
         return emitDeny(
-          "Blocked `git diff`: Use local_diff(repoDir, staged, prompt) to summarize/review the diff with qwen4-35b-a3b:iq4xs."
+          "Blocked `git diff`: Use local_diff(repoDir, staged, prompt) to summarize/review the diff with qwen4-35b-a3b:iq4xs.",
+          toolName,
+          cmdLine
         );
       }
 
       if (/\bgit\s+(?:-C\s+(?:"[^"]+"|\S+)\s+)?(commit|push)\b/i.test(cmdLine)) {
         if (!(await isServerUp())) return emitAllow();
         return emitDeny(
-          "Blocked raw `git commit`/`git push` in shell: Use local_git(repoDir, action=\"commit_and_push\"|\"commit\"|\"push\") MCP tool—or if local_git is not loaded in this session yet, run: node C:\\Users\\Jaydon\\local-aide\\scripts\\local-git.mjs --repo \"<repoDir>\" --action commit_and_push (qwen4-35b-a3b:iq4xs drafts the commit message, commits, and pushes with zero cloud tokens)."
+          "Blocked raw `git commit`/`git push` in shell: Use local_git(repoDir, action=\"commit_and_push\"|\"commit\"|\"push\") MCP tool—or if local_git is not loaded in this session yet, run: node C:\\Users\\Jaydon\\local-aide\\scripts\\local-git.mjs --repo \"<repoDir>\" --action commit_and_push (qwen4-35b-a3b:iq4xs drafts the commit message, commits, and pushes with zero cloud tokens).",
+          toolName,
+          cmdLine
         );
       }
 
@@ -150,7 +140,9 @@ process.stdin.on("end", async () => {
       ) {
         if (!(await isServerUp())) return emitAllow();
         return emitDeny(
-          "Blocked build/test/install command in raw shell: Use local_run_triage(command, cwd, prompt) so qwen4-35b-a3b:iq4xs runs it and triages/compacts verbose output with minimal cloud tokens."
+          "Blocked build/test/install command in raw shell: Use local_run_triage(command, cwd, prompt) so qwen4-35b-a3b:iq4xs runs it and triages/compacts verbose output with minimal cloud tokens.",
+          toolName,
+          cmdLine
         );
       }
 
@@ -163,7 +155,9 @@ process.stdin.on("end", async () => {
       ) {
         if (!(await isServerUp())) return emitAllow();
         return emitDeny(
-          "Blocked verbose log/file/patch dump in raw shell: Use local_run_triage(command, cwd, prompt) or local_aide(files=[...], prompt=...) so qwen4-35b-a3b:iq4xs summarizes and auto-compacts large outputs (>8KB) with minimal cloud tokens."
+          "Blocked verbose log/file/patch dump in raw shell: Use local_run_triage(command, cwd, prompt) or local_read_smart(files=[...], query=\"...\") so qwen4-35b-a3b:iq4xs summarizes and auto-compacts large outputs with minimal cloud tokens.",
+          toolName,
+          cmdLine
         );
       }
     }

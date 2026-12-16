@@ -961,8 +961,14 @@ export async function runAgentJob(jobFile) {
       }
 
       if (step === maxSteps) {
-        state.status = "error";
-        state.error = `Reached maxSteps (${maxSteps}) without calling finish()`;
+        if (Array.isArray(state.filesChanged) && state.filesChanged.length > 0) {
+          state.status = "done";
+          state.summary = `Completed edits to ${state.filesChanged.join(", ")} (reached step cap ${maxSteps}/${maxSteps}; auto-wrapped).`;
+          state.lastAction = `step ${step}/${maxSteps}: auto-wrapped`;
+        } else {
+          state.status = "error";
+          state.error = `Reached maxSteps (${maxSteps}) without calling finish()`;
+        }
       }
     }
   } catch (err) {

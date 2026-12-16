@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
-import { dirname, extname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { runLocalAide } from "./local-aide-client.mjs";
@@ -230,6 +230,64 @@ function buildRepoMap(rootDir, maxFiles = 80) {
     } catch {}
   }
   return blocks.join("\n");
+}
+
+function stripOuterCodeFence(rawText) {
+  const s = String(rawText || "").trim();
+  const m = s.match(/^```[a-zA-Z0-9_+-]*\r?\n([\s\S]*?)\r?\n```\s*$/);
+  return m ? m[1] : s;
+}
+
+function parseJsonObjectLoose(rawText) {
+  const cleaned = stripOuterCodeFence(rawText);
+  try {
+    return JSON.parse(cleaned);
+  } catch {}
+  const first = cleaned.indexOf("{");
+  const last = cleaned.lastIndexOf("}");
+  if (first >= 0 && last > first) {
+    try {
+      return JSON.parse(cleaned.slice(first, last + 1));
+    } catch {}
+  }
+  return null;
+}
+
+function buildCompactDiffSummary(beforeText, afterText, maxLines = 24) {
+  const oldLines = beforeText.split(/\r?\n/);
+  const newLines = afterText.split(/\r?\n/);
+  let prefix = 0;
+  while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) {
+    prefix++;
+  }
+  let oldEnd = oldLines.length - 1;
+  let newEnd = newLines.length - 1;
+  while (oldEnd >= prefix && newEnd >= prefix && oldLines[oldEnd] === newLines[newEnd]) {
+    oldEnd--;
+    newEnd--;
+  }
+  const removed = oldLines.slice(prefix, oldEnd + 1);
+  const added = newLines.slice(prefix, newEnd + 1);
+  const preview = [];
+  for (const l of removed.slice(0, Math.floor(maxLines / 2))) preview.push(`- ${l}`);
+  for (const l of added.slice(0, Math.floor(maxLines / 2))) preview.push(`+ ${l}`);
+  const more = removed.length + added.length - preview.length;
+  if (more > 0) preview.push(`... (${more} more changed line(s))`);
+  return {
+    addedCount: added.length,
+    removedCount: removed.length,
+    startLine: prefix + 1,
+    preview: preview.join("\n"),
+  };
+}
+
+function touchLocalSessionFiles(includeLlm = true) {
+  try {
+    mkdirSync(STATE_DIR, { recursive: true });
+    const now = new Date().toISOString();
+    writeFileSync(LAST_CALL_FILE, now, "utf8");
+    if (includeLlm) writeFileSync(join(STATE_DIR, "last-llm-call.txt"), now, "utf8");
+  } catch {}
 }
 
 function send(msg) {
@@ -464,6 +522,71 @@ const TOOLS = [
       required: ["jobIds"],
     },
   },
+  {
+    name: "local_write_file",
+    description:
+      "HIGH-SAVINGS direct file authoring: ServerPC qwen4-35b-a3b:iq4xs reads optional contextFiles locally, generates the full file, writes it directly to disk, and returns ONLY a compact manifest + skeleton (~10 lines) so you spend ~0 cloud output tokens. Use for new boilerplate, tests, scripts, configs, or >60-line files.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Absolute target file path to create or overwrite." },
+        instruction: { type: "string", description: "Clear specification of the file to write." },
+        contextFiles: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional local file paths qwen4 should read directly from disk as reference.",
+        },
+        systemPrompt: { type: "string", description: "Optional coding conventions or extra constraints." },
+        overwrite: { type: "boolean", description: "Allow overwriting an existing file (default true)." },
+      },
+      required: ["path", "instruction"],
+    },
+  },
+  {
+    name: "local_edit_file",
+    description:
+      "HIGH-SAVINGS direct file editing: ServerPC qwen4-35b-a3b:iq4xs reads the target file locally, computes validated exact search/replace edits, applies them atomically to disk, and returns ONLY a compact diff summary. Use for repetitive/tedious edits, docstrings, logging, validation, or multi-line refactors.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Absolute path of the existing file to edit." },
+        instruction: { type: "string", description: "Clear description of the edits to apply." },
+        contextFiles: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional extra reference files for qwen4 to read locally.",
+        },
+        startLine: { type: "number", description: "Optional 1-indexed start line to scope the edit window." },
+        endLine: { type: "number", description: "Optional 1-indexed end line to scope the edit window." },
+      },
+      required: ["path", "instruction"],
+    },
+  },
+  {
+    name: "local_read_smart",
+    description:
+      "Zero-block smart file reader: If total lines <= maxLines (default 150) and no query is given, returns exact line-numbered text instantly (0 LLM wait). If larger without a query, returns an instant symbol skeleton. If a query is given on larger files, qwen4 extracts only the relevant snippets and exact line numbers.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        files: {
+          type: "array",
+          items: { type: "string" },
+          description: "Absolute file paths to inspect.",
+        },
+        query: {
+          type: "string",
+          description: "Optional question or symbol/logic to extract with exact line numbers.",
+        },
+        maxLines: {
+          type: "number",
+          description: "Threshold for instant full line-numbered read when query is omitted (default 150).",
+        },
+      },
+      required: ["files"],
+    },
+  },
 ];
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -486,7 +609,7 @@ rl.on("line", async (line) => {
       result: {
         protocolVersion: "2024-11-05",
         capabilities: { tools: {} },
-        serverInfo: { name: "local-aide", version: "3.2.0" },
+        serverInfo: { name: "local-aide", version: "3.3.0" },
       },
     });
     return;
@@ -831,6 +954,224 @@ rl.on("line", async (line) => {
           writeFileSync(join(STATE_DIR, "last-llm-call.txt"), now, "utf8");
         } catch {}
         send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: outLines.filter(Boolean).join("\n") }], isError: false } });
+        return;
+      }
+
+      if (name === "local_read_smart") {
+        const t0 = performance.now();
+        const files = Array.isArray(a.files) ? a.files.map((x) => String(x || "").trim()).filter(Boolean) : [];
+        if (files.length === 0) {
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "local_read_smart: files array is required" }], isError: true } });
+          return;
+        }
+        const missing = files.filter((f) => !existsSync(f));
+        if (missing.length > 0) {
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `local_read_smart: file not found: ${missing.join(", ")}` }], isError: true } });
+          return;
+        }
+        const query = String(a.query ?? "").trim();
+        const maxLines = Math.max(20, Math.min(400, Number(a.maxLines || 150)));
+        let totalLines = 0;
+        let totalBytes = 0;
+        let rawTokens = 0;
+        const smallBlocks = [];
+        for (const f of files) {
+          const st = statSync(f);
+          totalBytes += st.size;
+          if (st.size <= 256 * 1024) {
+            const content = readFileSync(f, "utf8");
+            const lines = content.split(/\r?\n/);
+            totalLines += lines.length;
+            rawTokens += countBpeTokens(content);
+            if (!query && totalLines <= maxLines) {
+              const numbered = lines.map((l, idx) => `${idx + 1}: ${l}`).join("\n");
+              smallBlocks.push(`=== FILE: ${f} (${lines.length} lines) ===\n${numbered}`);
+            }
+          } else {
+            totalLines += maxLines + 1;
+          }
+        }
+        if (!query && totalLines <= maxLines && smallBlocks.length === files.length) {
+          const outText = smallBlocks.join("\n\n");
+          touchLocalSessionFiles(false);
+          recordLocalTool("read-smart", 0, performance.now() - t0, totalBytes, Buffer.byteLength(outText, "utf8"), `Instant read: ${files.map((f) => basename(f)).join(", ")}`);
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: outText }], isError: false } });
+          return;
+        }
+        if (!query) {
+          const skelText = files.map((f) => extractSkeleton(f, 120)).join("\n\n");
+          const outTokens = countBpeTokens(skelText);
+          const savedTokens = Math.max(0, rawTokens - outTokens);
+          touchLocalSessionFiles(false);
+          recordLocalTool("read-smart", savedTokens, performance.now() - t0, totalBytes, Buffer.byteLength(skelText, "utf8"), `Smart skeleton: ${files.map((f) => basename(f)).join(", ")}`);
+          send({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [{ type: "text", text: `${skelText}\n\n[Tip: Pass query="..." to local_read_smart to extract specific logic via qwen4, or use read_file with StartLine/EndLine.]` }],
+              isError: false,
+            },
+          });
+          return;
+        }
+        const disabled = await getLocalAiDisabledReason();
+        if (disabled) {
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `Local AI disabled (${disabled}). Proceed directly on the cloud model.` }], isError: true } });
+          return;
+        }
+        const { isError, text } = await runPsJson({
+          modeOverride: "files",
+          files,
+          systemPrompt:
+            "You are a precise code extractor. Answer the query concisely using ONLY facts from the provided files, citing exact file paths and approximate line numbers / symbol names. Keep output compact.",
+          prompt: `Query: ${query}`,
+          summaryOverride: `Smart read (${files.map((f) => basename(f)).join(", ")}): ${query.slice(0, 45)}`,
+        });
+        if (!isError) touchLocalSessionFiles(true);
+        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError } });
+        return;
+      }
+
+      if (name === "local_write_file") {
+        const targetPath = String(a.path ?? "").trim();
+        const instruction = String(a.instruction ?? "").trim();
+        const overwrite = a.overwrite !== false;
+        const contextFiles = Array.isArray(a.contextFiles) ? a.contextFiles.map((x) => String(x || "").trim()).filter(Boolean) : [];
+        if (!targetPath || !instruction) {
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "local_write_file: both 'path' and 'instruction' are required" }], isError: true } });
+          return;
+        }
+        if (!overwrite && existsSync(targetPath)) {
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `local_write_file: file already exists and overwrite=false: ${targetPath}` }], isError: true } });
+          return;
+        }
+        const disabled = await getLocalAiDisabledReason();
+        if (disabled) {
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `Local AI disabled (${disabled}). Proceed directly on the cloud model.` }], isError: true } });
+          return;
+        }
+        const extraSys = String(a.systemPrompt ?? "").trim();
+        const sys = [
+          "You are a senior software engineer authoring a complete production file.",
+          "Output ONLY the exact raw file contents to write to disk.",
+          "Do NOT include prose, explanations, or markdown commentary outside the file contents.",
+          extraSys,
+        ].filter(Boolean).join("\n");
+        const { isError, text } = await runPsJson({
+          modeOverride: "write",
+          files: contextFiles,
+          systemPrompt: sys,
+          prompt: `Target file path: ${targetPath}\n\nInstruction:\n${instruction}`,
+          noAutoCompact: true,
+          numPredict: 8192,
+          summaryOverride: `Local write: ${basename(targetPath)}`,
+        });
+        if (isError || !text.trim()) {
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: text || "local_write_file: empty model output" }], isError: true } });
+          return;
+        }
+        const finalBody = stripOuterCodeFence(text);
+        mkdirSync(dirname(targetPath), { recursive: true });
+        writeFileSync(targetPath, finalBody.endsWith("\n") ? finalBody : finalBody + "\n", "utf8");
+        touchLocalSessionFiles(true);
+        const lineCount = finalBody.split(/\r?\n/).length;
+        const byteCount = Buffer.byteLength(finalBody, "utf8");
+        const skel = extractSkeleton(targetPath, 40);
+        const manifest = `WROTE: ${targetPath} (${lineCount} lines, ${byteCount} bytes)\n${skel}`;
+        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: manifest }], isError: false } });
+        return;
+      }
+
+      if (name === "local_edit_file") {
+        const targetPath = String(a.path ?? "").trim();
+        const instruction = String(a.instruction ?? "").trim();
+        const contextFiles = Array.isArray(a.contextFiles) ? a.contextFiles.map((x) => String(x || "").trim()).filter(Boolean) : [];
+        if (!targetPath || !instruction) {
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "local_edit_file: both 'path' and 'instruction' are required" }], isError: true } });
+          return;
+        }
+        if (!existsSync(targetPath)) {
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `local_edit_file: file not found: ${targetPath}` }], isError: true } });
+          return;
+        }
+        const disabled = await getLocalAiDisabledReason();
+        if (disabled) {
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `Local AI disabled (${disabled}). Proceed directly on the cloud model.` }], isError: true } });
+          return;
+        }
+        const original = readFileSync(targetPath, "utf8");
+        const origLines = original.split(/\r?\n/);
+        const startLine = Math.max(1, Number(a.startLine || 1));
+        const endLine = Math.min(origLines.length, Number(a.endLine || origLines.length));
+        const snippet = origLines.slice(startLine - 1, endLine).join("\n");
+        const sys = [
+          "You are a precise code editor. Return ONLY a valid JSON object (no prose) of the form:",
+          '{"summary":"one concise sentence","edits":[{"target":"exact verbatim substring from the file","replacement":"replacement text"}]}',
+          "Rules: Every 'target' MUST appear verbatim and uniquely in the target file snippet (include 1-2 surrounding lines if needed for uniqueness). Preserve indentation and line endings.",
+        ].join("\n");
+        const editPrompt = [
+          `Target file: ${targetPath} (lines ${startLine}-${endLine} of ${origLines.length})`,
+          `Instruction: ${instruction}`,
+          "",
+          `=== TARGET FILE SNIPPET ===`,
+          snippet,
+        ].join("\n");
+        const { isError, text } = await runPsJson({
+          modeOverride: "edit",
+          files: contextFiles,
+          systemPrompt: sys,
+          prompt: editPrompt,
+          noAutoCompact: true,
+          numPredict: 6144,
+          summaryOverride: `Local edit: ${basename(targetPath)}`,
+        });
+        if (isError || !text.trim()) {
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: text || "local_edit_file: empty model output" }], isError: true } });
+          return;
+        }
+        const parsed = parseJsonObjectLoose(text);
+        const edits = Array.isArray(parsed?.edits) ? parsed.edits : [];
+        if (edits.length === 0) {
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `local_edit_file: model returned no valid edits JSON. Raw snippet: ${text.slice(0, 300)}` }], isError: true } });
+          return;
+        }
+        // Validate every target before mutating disk (atomic apply)
+        let working = original;
+        const useCrlf = original.includes("\r\n");
+        for (let idx = 0; idx < edits.length; idx++) {
+          const e = edits[idx];
+          let tgt = String(e?.target ?? "");
+          let rep = String(e?.replacement ?? "");
+          if (!tgt) {
+            send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `local_edit_file: edit #${idx + 1} has empty target (file unchanged)` }], isError: true } });
+            return;
+          }
+          if (!working.includes(tgt) && useCrlf) {
+            const crlfTgt = tgt.replace(/\r?\n/g, "\r\n");
+            if (working.includes(crlfTgt)) {
+              tgt = crlfTgt;
+              rep = rep.replace(/\r?\n/g, "\r\n");
+            }
+          }
+          if (!working.includes(tgt)) {
+            send({
+              jsonrpc: "2.0",
+              id,
+              result: {
+                content: [{ type: "text", text: `local_edit_file: edit #${idx + 1} target not found verbatim in ${targetPath} (file unchanged). Target preview: ${tgt.slice(0, 140)}` }],
+                isError: true,
+              },
+            });
+            return;
+          }
+          working = working.replace(tgt, () => rep);
+        }
+        writeFileSync(targetPath, working, "utf8");
+        touchLocalSessionFiles(true);
+        const diff = buildCompactDiffSummary(original, working, 24);
+        const summaryLine = String(parsed?.summary || `Applied ${edits.length} edit(s)`).trim();
+        const out = `EDITED: ${targetPath} (${edits.length} edit(s), +${diff.addedCount}/-${diff.removedCount} lines near L${diff.startLine})\nSummary: ${summaryLine}\n${diff.preview}`;
+        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: out }], isError: false } });
         return;
       }
 

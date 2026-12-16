@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getModelName, resolveMonitorEndpoint, STATE_DIR } from "./runtime-config.mjs";
+import { getCircuitBreakerReason } from "./circuit-breaker.mjs";
 
 const LOCAL_TRAINING_STATUS_PATH = "A:\\qwen4-lora\\state\\training-status.json";
 const LOCAL_CONTINUOUS_MODE_PATH = "A:\\qwen4-lora\\state\\continuous-mode.json";
@@ -117,4 +118,10 @@ export async function getLocalAiDisabledReason() {
     return `LoRA training is currently active on ServerPC (${detail})`;
   }
   return null;
+}
+
+export async function getGuardBypassReason() {
+  const disabled = await getLocalAiDisabledReason();
+  if (disabled) return disabled;
+  return getCircuitBreakerReason();
 }

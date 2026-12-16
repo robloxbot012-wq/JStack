@@ -59,11 +59,11 @@ try {
   });
   assert(r3.decision === "allow" && r3.overwrite?.model === "Gemini 4 Hydrogen (High)", `Test 3 unexpected: ${JSON.stringify(r3)}`);
 
-  // 4. Orchestrator gemini-4-neon-medium + requested Gemini 4 Hydrogen (Low) -> already lower, no overwrite
+  // 4. Orchestrator gemini-4-neon-medium + requested Gemini 4 Hydrogen (Medium) -> already lower & at floor, no overwrite
   const r4 = runHook({
     conversationId: convId,
     modelName: "gemini-4-neon-medium",
-    toolCall: { name: "swarm", args: { action: "add", name: "w3", model: "Gemini 4 Hydrogen (Low)", brief: "do work" } },
+    toolCall: { name: "swarm", args: { action: "add", name: "w3", model: "Gemini 4 Hydrogen (Medium)", brief: "do work" } },
     lastUserInput: "/swarm build it",
   });
   assert(r4.decision === "allow" && !r4.overwrite, `Test 4 unexpected: ${JSON.stringify(r4)}`);
@@ -100,7 +100,18 @@ try {
   );
   assert(r7.permission === "allow" && r7.updated_input?.model === "Gemini 4 Neon (Medium)", `Test 7 unexpected: ${JSON.stringify(r7)}`);
 
-  console.log("All 7 swarm-hook tests passed.");
+  // 8. Cursor single explore subagent allowed even on fresh conv without Stage 1 local_agent_start
+  const r8 = runHook(
+    {
+      conversation_id: `${convId}-explore`,
+      model: "Gemini 4 Neon (High)",
+      tool_input: { prompt: "explore files", subagent_type: "explore" },
+    },
+    ["--platform", "cursor"]
+  );
+  assert(r8.permission === "allow", `Test 8 explore subagent unexpected: ${JSON.stringify(r8)}`);
+
+  console.log("All 8 swarm-hook tests passed.");
   console.log("SWARM_HOOK_VERIFIED_OK");
 } finally {
   rmSync(tmpTranscript, { force: true });

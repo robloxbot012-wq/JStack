@@ -1,4 +1,4 @@
-# Token-savings dashboard for local-aide
+﻿# Token-savings dashboard for local-aide
 $logPath = Join-Path (Join-Path $PSScriptRoot 'state') 'usage.log'
 if (-not (Test-Path -LiteralPath $logPath)) {
     Write-Host "No usage.log found yet at $logPath"
@@ -39,4 +39,34 @@ Write-Host ""
 Write-Host "Breakdown by mode:"
 $byMode.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object {
     Write-Host ("  {0,-22} {1}" -f $_.Key, $_.Value)
+}
+
+$cbPath = Join-Path (Join-Path $PSScriptRoot 'state') 'circuit-breaker.json'
+if (Test-Path -LiteralPath $cbPath) {
+    try {
+        $cb = Get-Content -LiteralPath $cbPath -Raw | ConvertFrom-Json
+        $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        $remSec = [Math]::Max(0, [int][Math]::Ceiling(([long]$cb.openUntilMs - $nowMs) / 1000.0))
+        $cbState = if ($remSec -gt 0) { "OPEN (${remSec}s left — $($cb.lastError))" } else { "CLOSED (consecutive failures: $($cb.consecutiveFailures))" }
+        Write-Host ""
+        Write-Host "Circuit breaker   : $cbState"
+    } catch {}
+}
+
+$blocksPath = Join-Path (Join-Path $PSScriptRoot 'state') 'hook-blocks.jsonl'
+if (Test-Path -LiteralPath $blocksPath) {
+    $blockLines = Get-Content -LiteralPath $blocksPath -Encoding UTF8 | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    $byHook = @{}
+    foreach ($bl in $blockLines) {
+        try {
+            $b = $bl | ConvertFrom-Json
+            $k = "$($b.hook)/$($b.platform)"
+            if (-not $byHook.ContainsKey($k)) { $byHook[$k] = 0 }
+            $byHook[$k]++
+        } catch {}
+    }
+    Write-Host "Hook blocks logged: $($blockLines.Count)"
+    $byHook.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object {
+        Write-Host ("  {0,-22} {1}" -f $_.Key, $_.Value)
+    }
 }

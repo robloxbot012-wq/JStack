@@ -79,8 +79,8 @@ try {
 
   const tools = listResp?.result?.tools || [];
   const toolNames = tools.map((t) => t.name);
-  assert(toolNames.length === 12, `Expected 12 MCP tools, got ${toolNames.length}: ${toolNames.join(",")}`);
-  for (const reqTool of ["local_agent_start", "local_agent_status", "local_agent_wait", "local_swarm", "local_git"]) {
+  assert(toolNames.length === 15, `Expected 15 MCP tools, got ${toolNames.length}: ${toolNames.join(",")}`);
+  for (const reqTool of ["local_agent_start", "local_agent_status", "local_agent_wait", "local_swarm", "local_git", "local_write_file", "local_edit_file", "local_read_smart"]) {
     assert(toolNames.includes(reqTool), `Missing tool ${reqTool}`);
   }
 

@@ -8,6 +8,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readSync,
   statSync,
   unlinkSync,
   utimesSync,
@@ -25,6 +26,7 @@ import {
   STATE_DIR,
 } from "./runtime-config.mjs";
 import { getLocalAiDisabledReason } from "./training-guard.mjs";
+import { recordLocalFailure, recordLocalSuccess } from "./circuit-breaker.mjs";
 
 const CACHE_DIR = join(STATE_DIR, "cache");
 const OUTPUTS_DIR = join(STATE_DIR, "outputs");
@@ -34,7 +36,10 @@ const TELEMETRY_LOG = join(STATE_DIR, "telemetry.jsonl");
 const LAST_CALL_FILE = join(STATE_DIR, "last-call.txt");
 const LAST_LLM_CALL_FILE = join(STATE_DIR, "last-llm-call.txt");
 const MAX_SLOTS = 4;
-const MAX_FILES_CHARS = 120000;
+const MAX_FILES_CHARS = 80000;
+const SLOT_WAIT_MAX_MS = 12000;
+const SHORT_CIRCUIT_MAX_CHARS = 1800;
+const SHORT_CIRCUIT_MAX_LINES = 40;
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const CACHE_MAX_BYTES = 250 * 1024 * 1024;
 const CACHE_PRUNE_INTERVAL_MS = 5 * 60 * 1000;
@@ -57,7 +62,7 @@ function isPidAlive(pid) {
   }
 }
 
-async function acquireSlot(timeoutMs = 120000) {
+async function acquireSlot(timeoutMs = SLOT_WAIT_MAX_MS) {
   mkdirSync(SLOTS_DIR, { recursive: true });
   const deadline = Date.now() + timeoutMs;
   const host = getMachineName();
@@ -378,7 +383,24 @@ function runLocalCommand(command, cwd) {
   return { code: typeof res.status === "number" ? res.status : 1, out };
 }
 
-function streamOllamaChat(endpoint, payloadObj, { timeoutMs = 145000, onTick = null } = {}) {
+function readFileBounded(filePath, maxBytes = MAX_FILES_CHARS) {
+  const st = statSync(filePath);
+  if (st.size <= maxBytes) return readFileSync(filePath, "utf8");
+  const fd = openSync(filePath, "r");
+  try {
+    const buf = Buffer.alloc(maxBytes);
+    const bytesRead = readSync(fd, buf, 0, maxBytes, 0);
+    return buf.toString("utf8", 0, bytesRead) + `\n...(truncated from ${Math.round(st.size / 1024)}KB to ${Math.round(maxBytes / 1024)}KB)`;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function streamOllamaChat(
+  endpoint,
+  payloadObj,
+  { timeoutMs = 60000, ttftMs = 25000, idleStreamMs = 15000, onTick = null } = {}
+) {
   return new Promise((resolvePromise) => {
     const urlStr = `${endpoint.ollamaBaseUrl}/api/chat`;
     let parsed;
@@ -396,23 +418,45 @@ function streamOllamaChat(endpoint, payloadObj, { timeoutMs = 145000, onTick = n
       "Content-Length": bodyBuf.length,
     };
 
+    const effectiveTtftMs = Math.max(1000, Math.min(timeoutMs, ttftMs));
+    const effectiveIdleMs = Math.max(1000, Math.min(timeoutMs, idleStreamMs));
     let done = false;
+    let hardTimer = null;
+    let stallTimer = null;
+    let req = null;
+
     const finish = (val) => {
       if (!done) {
         done = true;
-        clearTimeout(hardTimer);
+        if (hardTimer) clearTimeout(hardTimer);
+        if (stallTimer) clearTimeout(stallTimer);
         resolvePromise(val);
       }
     };
 
-    const req = mod.request(
+    const abortRequest = (reason) => {
+      if (done) return;
+      if (req) {
+        req.removeAllListeners("error");
+        req.on("error", () => {});
+        try { req.destroy(); } catch {}
+      }
+      finish({ ok: false, status: 0, timedOut: true, error: reason });
+    };
+
+    const resetStallTimer = (ms, label) => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => abortRequest(label), ms);
+    };
+
+    req = mod.request(
       {
         protocol: parsed.protocol,
         hostname: parsed.hostname,
         port: parsed.port || (parsed.protocol === "https:" ? 443 : 80),
         path: parsed.pathname + parsed.search,
         method: "POST",
-        timeout: Math.min(timeoutMs, 60000),
+        timeout: Math.min(timeoutMs, Math.max(effectiveTtftMs, effectiveIdleMs) + 2000),
         headers,
       },
       (res) => {
@@ -449,6 +493,7 @@ function streamOllamaChat(endpoint, payloadObj, { timeoutMs = 145000, onTick = n
                 lastTickMs = now;
               }
               tokChunks++;
+              resetStallTimer(effectiveIdleMs, `stream stalled (${Math.round(effectiveIdleMs / 1000)}s idle)`);
             }
           }
           const now = Date.now();
@@ -489,17 +534,17 @@ function streamOllamaChat(endpoint, payloadObj, { timeoutMs = 145000, onTick = n
           if (buf.trim()) processLine(buf);
           finish({ ok: true, status: 200, content: content.trim(), promptTokens, completionTokens, evalDuration });
         });
+        res.on("error", (err) => finish({ ok: false, status: 0, error: err?.message || "response stream error" }));
       }
     );
 
-    const hardTimer = setTimeout(() => {
-      req.destroy();
-      finish({ ok: false, status: 0, error: `timed out after ${Math.round(timeoutMs / 1000)}s` });
+    hardTimer = setTimeout(() => {
+      abortRequest(`timed out after ${Math.round(timeoutMs / 1000)}s`);
     }, timeoutMs);
+    resetStallTimer(effectiveTtftMs, `first-token timeout after ${Math.round(effectiveTtftMs / 1000)}s`);
 
     req.on("timeout", () => {
-      req.destroy();
-      finish({ ok: false, status: 0, error: "stream stalled (read timeout)" });
+      abortRequest("stream stalled (socket timeout)");
     });
     req.on("error", (err) => finish({ ok: false, status: 0, error: err?.message || "network error" }));
     req.write(bodyBuf);
@@ -542,14 +587,52 @@ export async function runLocalAide(input = {}) {
     };
   }
 
+  let rawCmdOut = "";
+  let rawCmdCode = 0;
   let modeTag = "prompt";
   let prompt = String(input.prompt || "");
   const systemPrompt = String(input.systemPrompt || "");
+
+  const rawUserPrompt = String(input.prompt || "").trim();
+  const wantsDeepAnalysis = /\b(explain|analyze|why|fix|diagnose|compare|bugs?|review|audit|refactor|root\s+cause)\b/i.test(rawUserPrompt);
+  const isCompactText = (txt) =>
+    txt.length <= SHORT_CIRCUIT_MAX_CHARS && txt.split(/\r?\n/).length <= SHORT_CIRCUIT_MAX_LINES;
+
+  const returnFastDirect = (mode, header, bodyText, summary) => {
+    const outText = header ? `${header}\n${bodyText}` : bodyText;
+    const outBytes = Buffer.byteLength(outText, "utf8");
+    const rec = {
+      ts: new Date().toISOString(),
+      jobId: crypto.randomBytes(6).toString("hex"),
+      slot: 0,
+      sourceHost: getMachineName(),
+      targetHost: "fast-direct",
+      model: "fast-direct",
+      mode,
+      summary: summary.slice(0, 90),
+      promptTokens: 0,
+      completionTokens: 0,
+      tokensPerSec: 0,
+      durationMs: 1,
+      cacheHit: false,
+      status: "done",
+    };
+    writeLocalLogs(`fast-direct:${mode}`, "fast-direct", outBytes, outBytes, rec);
+    return { isError: false, text: outText };
+  };
 
   if (input.searchDir && input.pattern) {
     modeTag = "search";
     let searchOut = runLocalSearch(String(input.searchDir), String(input.pattern));
     if (!searchOut) searchOut = "(no matches)";
+    if (searchOut === "(no matches)" || (!wantsDeepAnalysis && isCompactText(searchOut))) {
+      return returnFastDirect(
+        "search",
+        `[fast-direct search: "${input.pattern}" in ${input.searchDir}]`,
+        searchOut,
+        `Fast search for '${input.pattern}'`
+      );
+    }
     if (searchOut.length > 24000) searchOut = searchOut.slice(0, 24000) + "\n...(truncated)";
     if (!prompt.trim()) prompt = `Summarize matches for pattern '${input.pattern}' concisely.`;
     prompt = `${prompt}\n\n=== SEARCH MATCHES (${input.pattern} in ${input.searchDir}) ===\n${searchOut}`;
@@ -557,12 +640,30 @@ export async function runLocalAide(input = {}) {
     modeTag = "diff";
     let diffOut = runLocalGitDiff(String(input.repoDir || "."), Boolean(input.staged));
     if (!diffOut) diffOut = "(no diff)";
+    if (diffOut === "(no diff)" || (!wantsDeepAnalysis && !rawUserPrompt && isCompactText(diffOut))) {
+      return returnFastDirect(
+        "diff",
+        `[fast-direct git diff${input.staged ? " --staged" : ""}]`,
+        diffOut,
+        "Fast git diff check"
+      );
+    }
     if (diffOut.length > 24000) diffOut = diffOut.slice(0, 24000) + "\n...(truncated)";
     if (!prompt.trim()) prompt = "Summarize and review this git diff concisely.";
     prompt = `${prompt}\n\n=== GIT DIFF ===\n${diffOut}`;
   } else if (input.command) {
     modeTag = "triage";
     const { code, out } = runLocalCommand(String(input.command), String(input.cwd || "."));
+    rawCmdCode = code;
+    rawCmdOut = out;
+    if (code === 0 && !wantsDeepAnalysis && isCompactText(out)) {
+      return returnFastDirect(
+        "triage",
+        `[fast-direct exit=0]`,
+        out || "(no output)",
+        `Fast command: ${String(input.command).replace(/\s+/g, " ").trim().slice(0, 65)}`
+      );
+    }
     let cmdOut = out;
     if (cmdOut.length > 24000) cmdOut = cmdOut.slice(0, 24000) + "\n...(truncated)";
     if (!prompt.trim()) prompt = `Triage this command output (exit code ${code}) concisely.`;
@@ -572,16 +673,23 @@ export async function runLocalAide(input = {}) {
   if (Array.isArray(input.files) && input.files.length > 0) {
     modeTag = "files";
     const blocks = [];
+    let remainingChars = MAX_FILES_CHARS;
     for (const f of input.files) {
       const p = String(f || "").trim();
       if (!p) continue;
       if (!existsSync(p)) return { isError: true, text: `local-aide: file not found: ${p}` };
-      blocks.push(`=== FILE: ${p} ===\n${readFileSync(p, "utf8")}`);
+      if (remainingChars <= 500) {
+        blocks.push(`=== FILE: ${p} ===\n...(omitted: combined ${Math.round(MAX_FILES_CHARS / 1024)}KB budget reached)`);
+        continue;
+      }
+      const chunk = readFileBounded(p, remainingChars);
+      remainingChars -= chunk.length;
+      blocks.push(`=== FILE: ${p} ===\n${chunk}`);
     }
     if (blocks.length > 0) {
       let joined = blocks.join("\n\n");
-      if (joined.length > MAX_FILES_CHARS) {
-        joined = joined.slice(0, MAX_FILES_CHARS) + "\n...(truncated at 120KB to keep latency bounded)";
+      if (joined.length > MAX_FILES_CHARS + 2000) {
+        joined = joined.slice(0, MAX_FILES_CHARS) + `\n...(truncated at ${Math.round(MAX_FILES_CHARS / 1024)}KB to keep latency bounded)`;
       }
       prompt = prompt.trim() ? `${prompt}\n\n${joined}` : joined;
     }
@@ -653,15 +761,23 @@ export async function runLocalAide(input = {}) {
 
   const endpoint = await resolveOllamaEndpoint();
   if (!endpoint) {
+    recordLocalFailure("ServerPC Ollama unreachable", { immediateOpen: false });
     return {
       isError: true,
       text: "local-aide: ServerPC Ollama unreachable (checked localhost, LAN, and LOCAL_AIDE_URL). Proceed directly on the cloud model.",
     };
   }
 
-  const slot = await acquireSlot(120000);
+  const envBudgetMs = Number(process.env.LOCAL_AIDE_TIMEOUT_MS || 0);
+  const defaultBudgetMs = modeTag === "files" || modeTag === "write" || modeTag === "edit" ? 90000 : 60000;
+  const totalBudgetMs = Math.max(5000, Math.min(95000, Number(input.timeoutMs || envBudgetMs || defaultBudgetMs)));
+  const callDeadlineMs = startedMs + totalBudgetMs;
+
+  const slotWaitMs = Math.min(SLOT_WAIT_MAX_MS, Math.max(2000, callDeadlineMs - Date.now() - 3000));
+  const slot = await acquireSlot(slotWaitMs);
   if (!slot) {
-    return { isError: true, text: "local-aide: all 3 local-aide slots busy (timeout)" };
+    recordLocalFailure("all local-aide slots busy", { immediateOpen: false });
+    return { isError: true, text: "local-aide: all 4 local-aide slots busy (failed fast after 12s) — proceed directly on the cloud model." };
   }
 
   const messages = [];
@@ -672,7 +788,7 @@ export async function runLocalAide(input = {}) {
     messages,
     stream: true,
     think: false,
-    options: { temperature: 0, num_predict: 4096 },
+    options: { temperature: 0, num_predict: Number(input.numPredict || 4096) },
   };
 
   sendTelemetry(endpoint, "/ingest/start", {
@@ -687,12 +803,18 @@ export async function runLocalAide(input = {}) {
     status: "running",
   });
 
-  const timeoutMs = Math.min(145000, Math.max(120000, Math.ceil(promptBytes / 1000) * 1000 + 90000));
+  const remainingMs = Math.max(4000, callDeadlineMs - Date.now());
+  const envTtftMs = Number(process.env.LOCAL_AIDE_TTFT_MS || 0);
+  const envIdleMs = Number(process.env.LOCAL_AIDE_IDLE_MS || 0);
+  const ttftMs = Number(input.ttftMs || envTtftMs || (promptBytes > 40000 ? 35000 : 25000));
+  const idleStreamMs = Number(input.idleStreamMs || envIdleMs || 15000);
   const genStart = Date.now();
   let res;
   try {
     res = await streamOllamaChat(endpoint, payload, {
-      timeoutMs,
+      timeoutMs: remainingMs,
+      ttftMs,
+      idleStreamMs,
       onTick: (liveTps) => {
         sendTelemetry(endpoint, "/ingest/tick", {
           jobId,
@@ -710,6 +832,34 @@ export async function runLocalAide(input = {}) {
 
   const durationMs = Date.now() - genStart;
   if (!res.ok || !res.content) {
+    recordLocalFailure(res.error || "empty completion", { immediateOpen: Boolean(res.timedOut) });
+    if (modeTag === "triage") {
+      const directOut = rawCmdOut.length > 8000
+        ? rawCmdOut.slice(0, 8000) + "\n...(truncated)"
+        : rawCmdOut;
+      const fallbackRec = {
+        ts: new Date().toISOString(),
+        jobId,
+        slot: slot.slotNum,
+        sourceHost: getMachineName(),
+        targetHost: endpoint.host,
+        model: "triage-direct",
+        mode: modeTag,
+        summary: `${taskSummary} (direct fallback: ${res.error || "ollama unavailable"})`.slice(0, 90),
+        promptTokens: 0,
+        completionTokens: 0,
+        tokensPerSec: 0,
+        durationMs,
+        cacheHit: false,
+        status: "done",
+      };
+      writeLocalLogs(modeTag, endpoint.host, promptBytes, Buffer.byteLength(directOut, "utf8"), fallbackRec);
+      sendTelemetry(endpoint, "/ingest/finish", fallbackRec);
+      return {
+        isError: false,
+        text: `[triage-direct: Ollama unavailable (${res.error || "empty completion"}); returning raw output, exit=${rawCmdCode}]\n${directOut}`,
+      };
+    }
     const errRec = {
       ts: new Date().toISOString(),
       jobId,
@@ -731,6 +881,7 @@ export async function runLocalAide(input = {}) {
     return { isError: true, text: `local-aide: ${res.error || "empty completion"}` };
   }
 
+  recordLocalSuccess();
   const pTok = res.promptTokens || 0;
   const cTok = res.completionTokens || 0;
   let tps = 0;
@@ -740,15 +891,25 @@ export async function runLocalAide(input = {}) {
     tps = Math.round((cTok / (durationMs / 1000)) * 100) / 100;
   }
 
+  const budgetLeftAfterGen = callDeadlineMs - Date.now();
   const plainSummary = input.summaryOverride
     ? String(input.summaryOverride).replace(/\s+/g, " ").trim().slice(0, 90)
     : (modeTag === "git"
       ? `Git commit & push: ${res.content.split(/\r?\n/)[0].replace(/^["'`]+|["'`]+$/g, "").trim()}`.slice(0, 90)
-      : await generatePlainSummary(endpoint, model, prompt, modeTag, taskSummary));
+      : (budgetLeftAfterGen >= 15000
+        ? await generatePlainSummary(endpoint, model, prompt, modeTag, taskSummary)
+        : taskSummary));
   const rawReplyBytes = Buffer.byteLength(res.content, "utf8");
   const compactResult = input.noAutoCompact
     ? { compacted: false, text: res.content }
-    : await compactLargeOutput(endpoint, model, res.content, jobId, { mode: modeTag });
+    : (callDeadlineMs - Date.now() >= 20000
+      ? await compactLargeOutput(endpoint, model, res.content, jobId, { mode: modeTag })
+      : (rawReplyBytes > COMPACT_THRESHOLD_BYTES
+        ? {
+            compacted: true,
+            text: `${res.content.slice(0, 4000)}\n\n...(truncated due to time budget; full ${Math.round(rawReplyBytes / 1024)}KB response skipped secondary compaction)`,
+          }
+        : { compacted: false, text: res.content }));
   const finalContent = compactResult.text;
   const replyBytes = Buffer.byteLength(finalContent, "utf8");
 

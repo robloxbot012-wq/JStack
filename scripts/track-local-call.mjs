@@ -36,10 +36,10 @@ process.stdin.on("end", () => {
       ]
         .filter(Boolean)
         .join(" ");
-      isLocalMcp = /(?:^|[^a-z0-9_])local_(aide|skeleton|repomap|search|diff|git|run_triage|compact|swarm|agent_start|agent_status|agent_wait)(?:$|[^a-z0-9_])/i.test(mcpTarget);
-      isLocalLlm = /(?:^|[^a-z0-9_])local_(aide|search|diff|git|run_triage|compact|swarm|agent_start)(?:$|[^a-z0-9_])/i.test(mcpTarget);
-      isLocalSwarm = /(?:^|[^a-z0-9_])local_swarm(?:$|[^a-z0-9_])/i.test(mcpTarget);
-      isLocalAgents = /(?:^|[^a-z0-9_])local_agent_start(?:$|[^a-z0-9_])/i.test(mcpTarget);
+      isLocalMcp = /(?:^|[^a-z0-9])local_(aide|skeleton|repomap|search|diff|git|run_triage|compact|swarm|agent_start|agent_status|agent_wait|write_file|edit_file|read_smart)(?:$|[^a-z0-9_])/i.test(mcpTarget);
+      isLocalLlm = /(?:^|[^a-z0-9])local_(aide|search|diff|git|run_triage|compact|swarm|agent_start|write_file|edit_file|read_smart)(?:$|[^a-z0-9_])/i.test(mcpTarget);
+      isLocalSwarm = /(?:^|[^a-z0-9])local_swarm(?:$|[^a-z0-9_])/i.test(mcpTarget);
+      isLocalAgents = /(?:^|[^a-z0-9])local_agent_start(?:$|[^a-z0-9_])/i.test(mcpTarget);
     }
 
     if (!isLocalMcp && !isLocalCli) process.exit(0);

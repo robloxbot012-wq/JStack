@@ -3,7 +3,8 @@ import net from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isOllamaReachable } from "./runtime-config.mjs";
-import { getLocalAiDisabledReason } from "./training-guard.mjs";
+import { getGuardBypassReason } from "./training-guard.mjs";
+import { logHookBlock } from "./hook-audit.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = resolve(__dirname, "..");
@@ -164,7 +165,8 @@ function allow(rewriteModel = null, cursorToolInput = null) {
   process.exit(0);
 }
 
-function deny(reason) {
+function deny(reason, target = "") {
+  logHookBlock({ hook: "swarm", platform, tool: platform === "cursor" ? "Task" : "swarm", target, reason });
   if (platform === "cursor") {
     process.stdout.write(JSON.stringify({ permission: "deny", agent_message: reason, user_message: reason }) + "\n");
   } else {
@@ -188,8 +190,15 @@ process.stdin.on("end", async () => {
     const cfg = loadConfig();
     const rewriteModel = resolveLowerModel(payload, String(args.model || "").trim(), cfg);
 
-    // Step 1: Local agents first (skipped on /local-aide opt-out, quiet hours, active training, or ServerPC offline)
-    const skipLocalCheck = checkOptout(payload) || Boolean(await getLocalAiDisabledReason());
+    if (platform === "cursor") {
+      const subType = String(args.subagent_type || payload.subagent_type || "").trim().toLowerCase();
+      if (/^(explore|research|browser|shell|firestore-rules-author|image-generator)$/i.test(subType)) {
+        return allow(rewriteModel, payload.tool_input);
+      }
+    }
+
+    // Step 1: Local agents first (skipped on /local-aide opt-out, quiet hours, active training, open circuit breaker, or ServerPC offline)
+    const skipLocalCheck = checkOptout(payload) || Boolean(await getGuardBypassReason());
     if (!skipLocalCheck) {
       let hasLocalAgents = false;
       const convRaw = String(payload.conversationId || payload.conversation_id || payload.session_id || "");
@@ -208,7 +217,8 @@ process.stdin.on("end", async () => {
         if (await isOllamaReachable()) {
           const firstCount = Math.max(1, Number(cfg.localAgentsFirst || 4));
           return deny(
-            `Blocked cloud swarm worker: Stage 1 requires spawning the first ${firstCount} sub-agents as real local qwen4 agents via local_agent_start(tasks=[...]) FIRST. Assign them the LONG, TEDIOUS, EASY, token-heavy tasks (boilerplate, docs, tests, repetitive multi-file edits—never 5-second throwaway chores), then use Stage 2 dynamic routing (local qwen4 for tedious work + cloud workers floored at ${cfg.cloudModelFloor || "Gemini 4 Hydrogen (Medium)"} for complex work).`
+            `Blocked cloud swarm worker: Stage 1 requires spawning the first ${firstCount} sub-agents as real local qwen4 agents via local_agent_start(tasks=[...]) FIRST. Assign them the LONG, TEDIOUS, EASY, token-heavy tasks (boilerplate, docs, tests, repetitive multi-file edits—never 5-second throwaway chores), then use Stage 2 dynamic routing (local qwen4 for tedious work + cloud workers floored at ${cfg.cloudModelFloor || "Gemini 4 Hydrogen (Medium)"} for complex work).`,
+            String(args.name || args.description || "swarm-add")
           );
         }
       } else {
@@ -219,7 +229,8 @@ process.stdin.on("end", async () => {
         if (!isInfraRole && briefText && TEDIOUS_LOCAL_RX.test(briefText) && !COMPLEX_CLOUD_RX.test(briefText)) {
           if (await isOllamaReachable()) {
             return deny(
-              "Dynamic routing -> LOCAL qwen4: This task looks like a long/tedious/easy high-token task (docs, boilerplate, tests, formatting, config/schema, repetitive edits). Always route these to local_agent_start(tasks=[...]) or local_aide so cloud workers stay reserved for complex architecture, debugging, and high-judgment tasks."
+              "Dynamic routing -> LOCAL qwen4: This task looks like a long/tedious/easy high-token task (docs, boilerplate, tests, formatting, config/schema, repetitive edits). Always route these to local_agent_start(tasks=[...]) or local_aide so cloud workers stay reserved for complex architecture, debugging, and high-judgment tasks.",
+              workerName || briefText.slice(0, 60)
             );
           }
         }
