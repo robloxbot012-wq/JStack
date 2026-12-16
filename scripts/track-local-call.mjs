@@ -12,8 +12,13 @@ process.stdin.on("end", () => {
   try {
     const payload = JSON.parse(raw || "{}");
     const rawToolName = String(payload.toolCall?.name || payload.tool_name || "");
-    const args = payload.toolCall?.args || payload.tool_input || payload.input || {};
-    const cmdLine = String(args.CommandLine || args.command || "");
+    let args = payload.toolCall?.args ?? payload.tool_input ?? payload.input ?? {};
+    if (typeof args === "string") {
+      try { args = JSON.parse(args); } catch { args = {}; }
+    }
+    if (!args || typeof args !== "object") args = {};
+    const effectiveArgs = args.arguments && typeof args.arguments === "object" ? args.arguments : args;
+    const cmdLine = String(effectiveArgs.CommandLine || effectiveArgs.command || args.CommandLine || args.command || "");
     const isShellTool = /^(run_command|Shell)$/i.test(rawToolName);
 
     let isLocalMcp = false;
@@ -36,10 +41,27 @@ process.stdin.on("end", () => {
       ]
         .filter(Boolean)
         .join(" ");
-      isLocalMcp = /(?:^|[^a-z0-9])local_(aide|skeleton|repomap|search|diff|git|run_triage|compact|swarm|agent_start|agent_status|agent_wait|write_file|edit_file|read_smart)(?:$|[^a-z0-9_])/i.test(mcpTarget);
-      isLocalLlm = /(?:^|[^a-z0-9])local_(aide|search|diff|git|run_triage|compact|swarm|agent_start|write_file|edit_file|read_smart)(?:$|[^a-z0-9_])/i.test(mcpTarget);
-      isLocalSwarm = /(?:^|[^a-z0-9])local_swarm(?:$|[^a-z0-9_])/i.test(mcpTarget);
-      isLocalAgents = /(?:^|[^a-z0-9])local_agent_start(?:$|[^a-z0-9_])/i.test(mcpTarget);
+
+      const mode = String(effectiveArgs.mode ?? args.mode ?? "").trim().toLowerCase();
+      const action = String(effectiveArgs.action ?? args.action ?? "").trim().toLowerCase();
+
+      const isMetaAnalyze = /(?:^|[^a-z0-9])local_analyze(?:$|[^a-z0-9_])/i.test(mcpTarget);
+      const isMetaExecute = /(?:^|[^a-z0-9])local_execute(?:$|[^a-z0-9_])/i.test(mcpTarget);
+      const isMetaAgent = /(?:^|[^a-z0-9])local_agent(?:$|[^a-z0-9_])/i.test(mcpTarget);
+      const isLegacyMcp = /(?:^|[^a-z0-9])local_(aide|skeleton|repomap|search|diff|git|run_triage|compact|swarm|agent_start|agent_status|agent_wait|write_file|edit_file|read_smart)(?:$|[^a-z0-9_])/i.test(mcpTarget);
+
+      isLocalMcp = isMetaAnalyze || isMetaExecute || isMetaAgent || isLegacyMcp;
+
+      const isLegacyLlm = /(?:^|[^a-z0-9])local_(aide|search|diff|git|run_triage|compact|swarm|agent_start|write_file|edit_file|read_smart)(?:$|[^a-z0-9_])/i.test(mcpTarget);
+      const isMetaAnalyzeLlm = isMetaAnalyze && mode !== "skeleton" && mode !== "repomap";
+      const isMetaAgentLlm = isMetaAgent && (action === "start" || action === "swarm");
+      isLocalLlm = isLegacyLlm || isMetaAnalyzeLlm || isMetaExecute || isMetaAgentLlm;
+
+      const isLegacySwarm = /(?:^|[^a-z0-9])local_swarm(?:$|[^a-z0-9_])/i.test(mcpTarget);
+      isLocalSwarm = isLegacySwarm || (isMetaAgent && action === "swarm");
+
+      const isLegacyAgents = /(?:^|[^a-z0-9])local_agent_start(?:$|[^a-z0-9_])/i.test(mcpTarget);
+      isLocalAgents = isLegacyAgents || (isMetaAgent && action === "start");
     }
 
     if (!isLocalMcp && !isLocalCli) process.exit(0);

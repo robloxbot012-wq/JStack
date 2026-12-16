@@ -19,9 +19,11 @@ import http from "node:http";
 import https from "node:https";
 import { join, resolve } from "node:path";
 import {
+  detectCallerPlatform,
   getMachineName,
   getModelName,
   httpRequestJson,
+  invalidateEndpointCache,
   resolveOllamaEndpoint,
   STATE_DIR,
 } from "./runtime-config.mjs";
@@ -43,10 +45,71 @@ const SHORT_CIRCUIT_MAX_LINES = 40;
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const CACHE_MAX_BYTES = 250 * 1024 * 1024;
 const CACHE_PRUNE_INTERVAL_MS = 5 * 60 * 1000;
-const COMPACT_THRESHOLD_BYTES = 8 * 1024;
+export const COMPACT_THRESHOLD_BYTES = 2560;
+export const OLLAMA_KEEP_ALIVE = "60m";
+export const STATIC_SYSTEM_PREFIX =
+  "You are Local Aide on ServerPC. Follow user instructions precisely and concisely. Cite exact file paths, line numbers, symbols, exit codes, and error lines when relevant. Output only what is requested with zero filler.";
+const CACHE_SHIELD_DEFAULT_CAP_MS = 17500;
+const CACHE_SHIELD_SLOT_WAIT_MS = 3500;
+const CACHE_SHIELD_TTFT_MS = 12000;
+const CACHE_SHIELD_IDLE_MS = 8000;
+const CACHE_SHIELD_SECONDARY_MIN_MS = 5000;
 const OUTPUTS_MAX_FILES = 100;
 const OUTPUTS_MAX_BYTES = 50 * 1024 * 1024;
 let _lastCachePruneMs = 0;
+
+function getKeepAlive() {
+  const raw = String(process.env.LOCAL_AIDE_KEEP_ALIVE || "").trim();
+  return raw || OLLAMA_KEEP_ALIVE;
+}
+
+function buildSystemPrompt(extraSystemPrompt = "") {
+  const extra = String(extraSystemPrompt || "").trim();
+  if (!extra) return STATIC_SYSTEM_PREFIX;
+  if (extra.startsWith(STATIC_SYSTEM_PREFIX)) return extra;
+  return `${STATIC_SYSTEM_PREFIX}\n\n${extra}`;
+}
+
+export function isCacheShieldActive(input = {}) {
+  if (input?.allowLongTimeout === true) return false;
+  return detectCallerPlatform(input?.callerPlatform) === "antigravity";
+}
+
+export function computeCallBudgets(input = {}, modeTag = "prompt", promptBytes = 0) {
+  const cacheShield = isCacheShieldActive(input);
+  const envBudgetMs = Number(process.env.LOCAL_AIDE_TIMEOUT_MS || 0);
+  const rawDefaultBudgetMs = modeTag === "files" || modeTag === "write" || modeTag === "edit" ? 90000 : 60000;
+  const rawSyncCap = Number(process.env.LOCAL_AIDE_SYNC_CAP_MS || 0);
+  const syncCapMs =
+    Number.isFinite(rawSyncCap) && rawSyncCap >= 1000
+      ? Math.min(95000, Math.round(rawSyncCap))
+      : CACHE_SHIELD_DEFAULT_CAP_MS;
+
+  const defaultBudgetMs = cacheShield ? Math.min(syncCapMs, rawDefaultBudgetMs) : rawDefaultBudgetMs;
+  const requestedBudgetMs = Number(input.timeoutMs || envBudgetMs || defaultBudgetMs);
+  const minBudgetMs = cacheShield ? Math.min(5000, syncCapMs) : 5000;
+  const maxBudgetMs = cacheShield ? syncCapMs : 95000;
+  const totalBudgetMs = Math.max(minBudgetMs, Math.min(maxBudgetMs, requestedBudgetMs));
+
+  const maxSlotWaitMs = cacheShield ? CACHE_SHIELD_SLOT_WAIT_MS : SLOT_WAIT_MAX_MS;
+  const envTtftMs = Number(process.env.LOCAL_AIDE_TTFT_MS || 0);
+  const envIdleMs = Number(process.env.LOCAL_AIDE_IDLE_MS || 0);
+  const baseTtftMs = Number(input.ttftMs || envTtftMs || (promptBytes > 40000 ? 35000 : 25000));
+  const baseIdleMs = Number(input.idleStreamMs || envIdleMs || 15000);
+  const ttftMs = cacheShield ? Math.min(CACHE_SHIELD_TTFT_MS, baseTtftMs) : baseTtftMs;
+  const idleStreamMs = cacheShield ? Math.min(CACHE_SHIELD_IDLE_MS, baseIdleMs) : baseIdleMs;
+
+  return {
+    cacheShield,
+    syncCapMs,
+    defaultBudgetMs,
+    totalBudgetMs,
+    maxSlotWaitMs,
+    ttftMs,
+    idleStreamMs,
+    secondaryMinMs: CACHE_SHIELD_SECONDARY_MIN_MS,
+  };
+}
 const SKIP_DIRS = new Set([
   "node_modules", ".git", "dist", "build", "out", ".next", ".venv", "venv",
   "__pycache__", "target", "bin", "obj", ".idea", ".vscode", ".cursor", "coverage",
@@ -217,12 +280,169 @@ export function pruneOutputsDir(outputsDir = OUTPUTS_DIR, maxFiles = OUTPUTS_MAX
   return { removed };
 }
 
+const ERROR_SIGNAL_RE =
+  /(?:\b(?:error|err|fail(?:ed|ure)?|exception|traceback|panic|fatal|assert(?:ion)?|denied|timeout|timed out|refused|cannot|undefined|syntaxerror|typeerror|referenceerror|enoent|econnrefused|exit(?:ed)?\s*(?:code\s*)?[=:]\s*[1-9])\b|^\s*at\s+\S+:\d+|\S+\.(?:mjs|cjs|js|ts|tsx|py|cs|go|rs|java|cpp|c):\d+|ERR!|FAIL\b|[✗✘])/i;
+
+export function compactTextDeterministic(text, maxChars = 1800) {
+  const raw = String(text ?? "");
+  const limit = Math.max(60, Math.floor(Number(maxChars) || 1800));
+  if (raw.length <= limit) return raw;
+
+  const cleaned = raw
+    .replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (cleaned.length <= limit) return cleaned;
+
+  const lines = cleaned.split("\n");
+  const truncateLine = (line, cap = 220) =>
+    line.length > cap ? line.slice(0, Math.max(20, cap - 3)) + "..." : line;
+
+  if (lines.length <= 4) {
+    const marker = `\n... [omitted ${cleaned.length - limit} chars] ...\n`;
+    const avail = Math.max(20, limit - marker.length);
+    const headLen = Math.ceil(avail * 0.55);
+    const tailLen = Math.max(0, avail - headLen);
+    return `${cleaned.slice(0, headLen)}${marker}${tailLen > 0 ? cleaned.slice(-tailLen) : ""}`.slice(0, limit);
+  }
+
+  const maxLineCap = Math.min(220, Math.max(60, Math.floor(limit / 6)));
+  const headBudget = Math.floor(limit * 0.34);
+  const tailBudget = Math.floor(limit * 0.34);
+
+  const headLines = [];
+  let headUsed = 0;
+  let headEndIdx = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const l = truncateLine(lines[i], maxLineCap);
+    const add = l.length + (headLines.length ? 1 : 0);
+    if (headLines.length > 0 && headUsed + add > headBudget) break;
+    if (headLines.length === 0 && add > headBudget) {
+      headLines.push(l.slice(0, Math.max(20, headBudget - 3)) + "...");
+      headUsed = headLines[0].length;
+      headEndIdx = i + 1;
+      break;
+    }
+    headLines.push(l);
+    headUsed += add;
+    headEndIdx = i + 1;
+  }
+
+  const tailLines = [];
+  let tailUsed = 0;
+  let tailStartIdx = lines.length;
+  for (let i = lines.length - 1; i >= headEndIdx; i--) {
+    const l = truncateLine(lines[i], maxLineCap);
+    const add = l.length + (tailLines.length ? 1 : 0);
+    if (tailLines.length > 0 && tailUsed + add > tailBudget) break;
+    if (tailLines.length === 0 && add > tailBudget) {
+      tailLines.unshift("..." + l.slice(-Math.max(20, tailBudget - 3)));
+      tailUsed = tailLines[0].length;
+      tailStartIdx = i;
+      break;
+    }
+    tailLines.unshift(l);
+    tailUsed += add;
+    tailStartIdx = i;
+  }
+
+  const midCount = Math.max(0, tailStartIdx - headEndIdx);
+  const signalEntries = [];
+  const seenSignals = new Map();
+  for (let i = headEndIdx; i < tailStartIdx; i++) {
+    const rawLine = lines[i].trim();
+    if (!rawLine || !ERROR_SIGNAL_RE.test(rawLine)) continue;
+    const norm = rawLine.replace(/\s+/g, " ");
+    const existingIdx = seenSignals.get(norm);
+    if (existingIdx !== undefined) {
+      signalEntries[existingIdx].count++;
+    } else {
+      seenSignals.set(norm, signalEntries.length);
+      signalEntries.push({ lineNo: i + 1, text: truncateLine(rawLine, maxLineCap), count: 1 });
+    }
+  }
+
+  const headBlock = headLines.join("\n");
+  const tailBlock = tailLines.join("\n");
+  const markerReserve = 96;
+  const midBudget = Math.max(0, limit - headBlock.length - tailBlock.length - markerReserve);
+
+  const pickedSignals = [];
+  let midUsed = 0;
+  for (const entry of signalEntries) {
+    const suffix = entry.count > 1 ? ` (x${entry.count})` : "";
+    const formatted = `L${entry.lineNo}: ${entry.text}${suffix}`;
+    const add = formatted.length + (pickedSignals.length ? 1 : 0);
+    if (midUsed + add > midBudget) break;
+    pickedSignals.push(formatted);
+    midUsed += add;
+  }
+
+  let out;
+  if (pickedSignals.length > 0) {
+    const header = `... [omitted ${midCount} middle lines; ${pickedSignals.length} key error/signal line(s)] ...`;
+    out = `${headBlock}\n${header}\n${pickedSignals.join("\n")}\n... [tail] ...\n${tailBlock}`;
+  } else {
+    const extraEach = Math.floor(Math.max(0, limit - headBlock.length - tailBlock.length - 64) / 2);
+    if (extraEach > 40) {
+      let extraHeadUsed = 0;
+      while (headEndIdx < tailStartIdx) {
+        const l = truncateLine(lines[headEndIdx], maxLineCap);
+        if (extraHeadUsed + l.length + 1 > extraEach) break;
+        headLines.push(l);
+        extraHeadUsed += l.length + 1;
+        headEndIdx++;
+      }
+      let extraTailUsed = 0;
+      while (tailStartIdx - 1 >= headEndIdx) {
+        const l = truncateLine(lines[tailStartIdx - 1], maxLineCap);
+        if (extraTailUsed + l.length + 1 > extraEach) break;
+        tailLines.unshift(l);
+        extraTailUsed += l.length + 1;
+        tailStartIdx--;
+      }
+    }
+    const omittedFinal = Math.max(0, tailStartIdx - headEndIdx);
+    const marker = `\n... [omitted ${omittedFinal} lines] ...\n`;
+    out = `${headLines.join("\n")}${marker}${tailLines.join("\n")}`;
+  }
+
+  if (out.length <= limit) return out;
+  const clampMarker = "\n... [truncated] ...\n";
+  const avail = Math.max(10, limit - clampMarker.length);
+  const h = Math.ceil(avail * 0.55);
+  const t = Math.max(0, avail - h);
+  return `${out.slice(0, h)}${clampMarker}${t > 0 ? out.slice(-t) : ""}`.slice(0, limit);
+}
+
+function archiveRawOutput(outputsDir, jobId, text) {
+  try {
+    mkdirSync(outputsDir, { recursive: true });
+    const rawPath = join(outputsDir, `${jobId}.txt`);
+    writeFileSync(rawPath, text, "utf8");
+    pruneOutputsDir(outputsDir);
+    return rawPath;
+  } catch {
+    return null;
+  }
+}
+
 export async function compactLargeOutput(
   endpoint,
   model,
   rawText,
   jobId,
-  { mode = "prompt", thresholdBytes = COMPACT_THRESHOLD_BYTES, outputsDir = OUTPUTS_DIR, streamFn = streamOllamaChat } = {}
+  {
+    mode = "prompt",
+    thresholdBytes = COMPACT_THRESHOLD_BYTES,
+    outputsDir = OUTPUTS_DIR,
+    streamFn = streamOllamaChat,
+    timeoutMs = 45000,
+    skipLlm = false,
+    fallbackDeterministic = true,
+    maxDeterministicChars = 1800,
+  } = {}
 ) {
   const text = String(rawText || "");
   const rawBytes = Buffer.byteLength(text, "utf8");
@@ -230,42 +450,55 @@ export async function compactLargeOutput(
     return { compacted: false, text, rawPath: null, rawBytes, compactBytes: rawBytes };
   }
 
-  let rawPath = null;
-  try {
-    mkdirSync(outputsDir, { recursive: true });
-    rawPath = join(outputsDir, `${jobId}.txt`);
-    writeFileSync(rawPath, text, "utf8");
-    pruneOutputsDir(outputsDir);
-  } catch {
-    rawPath = null;
+  const rawPath = archiveRawOutput(outputsDir, jobId, text);
+  const savedRef = rawPath ? `; full verbatim output saved to ${rawPath}` : "";
+
+  const buildDeterministicResult = () => {
+    const detBody = compactTextDeterministic(text, maxDeterministicChars);
+    const compactBytes = Buffer.byteLength(detBody, "utf8");
+    const footer = `\n\n[Auto-compacted (deterministic) from ${(rawBytes / 1024).toFixed(1)}KB -> ${(compactBytes / 1024).toFixed(1)}KB${savedRef}]`;
+    return { compacted: true, deterministic: true, text: `${detBody}${footer}`, rawPath, rawBytes, compactBytes };
+  };
+
+  if (skipLlm || timeoutMs < CACHE_SHIELD_SECONDARY_MIN_MS || (!endpoint && streamFn === streamOllamaChat)) {
+    return buildDeterministicResult();
   }
 
   try {
     const compPayload = {
       model,
+      keep_alive: getKeepAlive(),
       messages: [
         {
           role: "system",
-          content:
-            "You are a technical output compactor. Preserve all exact file paths, line numbers, symbol names, error messages, exit codes, and key facts. Strip repetitive noise, progress bars, and boilerplate. Keep the result concise and under 1200 tokens. Output only the compacted summary.",
+          content: buildSystemPrompt(
+            "You are a technical output compactor. Preserve all exact file paths, line numbers, symbol names, error messages, exit codes, and key facts. Strip repetitive noise, progress bars, and boilerplate. Keep the result concise and under 500 tokens. Output only the compacted summary."
+          ),
         },
         { role: "user", content: text.slice(0, 48000) },
       ],
       stream: true,
       think: false,
-      options: { temperature: 0, num_predict: 1024 },
+      options: { temperature: 0, num_predict: 512 },
     };
-    const compRes = await streamFn(endpoint, compPayload, { timeoutMs: 45000 });
+    const compRes = await streamFn(endpoint, compPayload, {
+      timeoutMs,
+      ttftMs: Math.min(timeoutMs, 10000),
+      idleStreamMs: Math.min(timeoutMs, 8000),
+    });
     const compactedBody = String(compRes?.content || "").trim();
     const compactBytes = Buffer.byteLength(compactedBody, "utf8");
     if (!compRes?.ok || !compactedBody || compactBytes >= rawBytes) {
-      return { compacted: false, text, rawPath, rawBytes, compactBytes: rawBytes };
+      return fallbackDeterministic
+        ? buildDeterministicResult()
+        : { compacted: false, text, rawPath, rawBytes, compactBytes: rawBytes };
     }
-    const savedRef = rawPath ? `; full verbatim output saved to ${rawPath}` : "";
     const footer = `\n\n[Auto-compacted from ${(rawBytes / 1024).toFixed(1)}KB -> ${(compactBytes / 1024).toFixed(1)}KB${savedRef}]`;
     return { compacted: true, text: `${compactedBody}${footer}`, rawPath, rawBytes, compactBytes };
   } catch {
-    return { compacted: false, text, rawPath, rawBytes, compactBytes: rawBytes };
+    return fallbackDeterministic
+      ? buildDeterministicResult()
+      : { compacted: false, text, rawPath, rawBytes, compactBytes: rawBytes };
   }
 }
 
@@ -293,7 +526,19 @@ function redactTrainingText(text) {
   return s;
 }
 
+// LOCAL_AIDE_TEST=1 isolates verify-*/test runs: no production telemetry, usage.log,
+// last-call stamps, or circuit-breaker writes. Prevents test LLM calls with tiny
+// budgets from showing up as [FAILED] rows in the monitor or tripping the breaker.
+export function isLocalAideTestMode() {
+  return process.env.LOCAL_AIDE_TEST === "1";
+}
+
+// Timeouts shorter than this cannot distinguish "slow model" from "dead server",
+// so they never count against the circuit breaker.
+const BREAKER_MIN_BUDGET_MS = 15000;
+
 function sendTelemetry(endpoint, pathSuffix, obj) {
+  if (isLocalAideTestMode()) return;
   if (!endpoint?.monitorBaseUrl) return;
   httpRequestJson(`${endpoint.monitorBaseUrl}${pathSuffix}`, {
     method: "POST",
@@ -304,6 +549,7 @@ function sendTelemetry(endpoint, pathSuffix, obj) {
 }
 
 function writeLocalLogs(mode, targetHost, promptBytes, replyBytes, rec) {
+  if (isLocalAideTestMode()) return;
   try {
     mkdirSync(STATE_DIR, { recursive: true });
     const now = new Date().toISOString();
@@ -345,12 +591,12 @@ function searchDirectoryFallback(dir, pattern, maxMatches = 100) {
   return matches.join("\n");
 }
 
-function runLocalSearch(searchDir, pattern) {
+function runLocalSearch(searchDir, pattern, timeoutMs = 20000) {
   try {
     const rg = spawnSync("rg", ["-n", "--max-count", "50", "--no-heading", pattern, searchDir], {
       encoding: "utf8",
       windowsHide: true,
-      timeout: 20000,
+      timeout: timeoutMs,
     });
     if (!rg.error && (rg.status === 0 || rg.status === 1)) {
       return (rg.stdout || "").trim();
@@ -359,17 +605,17 @@ function runLocalSearch(searchDir, pattern) {
   return searchDirectoryFallback(searchDir, pattern, 100);
 }
 
-function runLocalGitDiff(repoDir, staged) {
+function runLocalGitDiff(repoDir, staged, timeoutMs = 20000) {
   const args = ["-C", repoDir, "diff"];
   if (staged) args.push("--staged");
   try {
-    return execFileSync("git", args, { encoding: "utf8", windowsHide: true, timeout: 20000 }).trim();
+    return execFileSync("git", args, { encoding: "utf8", windowsHide: true, timeout: timeoutMs }).trim();
   } catch (err) {
     return String(err?.stdout || err?.stderr || err?.message || "").trim();
   }
 }
 
-function runLocalCommand(command, cwd) {
+function runLocalCommand(command, cwd, timeoutMs = 60000) {
   const isWin = process.platform === "win32";
   const shell = isWin ? "powershell.exe" : "/bin/sh";
   const shellArgs = isWin ? ["-NoProfile", "-Command", command] : ["-c", command];
@@ -377,7 +623,7 @@ function runLocalCommand(command, cwd) {
     cwd: cwd || process.cwd(),
     encoding: "utf8",
     windowsHide: true,
-    timeout: 60000,
+    timeout: timeoutMs,
   });
   const out = `${res.stdout || ""}${res.stderr ? "\n" + res.stderr : ""}`.trim();
   return { code: typeof res.status === "number" ? res.status : 1, out };
@@ -424,6 +670,7 @@ function streamOllamaChat(
     let hardTimer = null;
     let stallTimer = null;
     let req = null;
+    let receivedTokens = false;
 
     const finish = (val) => {
       if (!done) {
@@ -434,19 +681,19 @@ function streamOllamaChat(
       }
     };
 
-    const abortRequest = (reason) => {
+    const abortRequest = (reason, stalled = false) => {
       if (done) return;
       if (req) {
         req.removeAllListeners("error");
         req.on("error", () => {});
         try { req.destroy(); } catch {}
       }
-      finish({ ok: false, status: 0, timedOut: true, error: reason });
+      finish({ ok: false, status: 0, timedOut: true, stalled, receivedTokens, error: reason });
     };
 
     const resetStallTimer = (ms, label) => {
       if (stallTimer) clearTimeout(stallTimer);
-      stallTimer = setTimeout(() => abortRequest(label), ms);
+      stallTimer = setTimeout(() => abortRequest(label, true), ms);
     };
 
     req = mod.request(
@@ -487,6 +734,7 @@ function streamOllamaChat(
               hasTok = true;
             }
             if (hasTok) {
+              receivedTokens = true;
               const now = Date.now();
               if (firstTokMs < 0) {
                 firstTokMs = now;
@@ -539,12 +787,12 @@ function streamOllamaChat(
     );
 
     hardTimer = setTimeout(() => {
-      abortRequest(`timed out after ${Math.round(timeoutMs / 1000)}s`);
+      abortRequest(`timed out after ${Math.round(timeoutMs / 1000)}s`, false);
     }, timeoutMs);
     resetStallTimer(effectiveTtftMs, `first-token timeout after ${Math.round(effectiveTtftMs / 1000)}s`);
 
     req.on("timeout", () => {
-      abortRequest("stream stalled (socket timeout)");
+      abortRequest("stream stalled (socket timeout)", true);
     });
     req.on("error", (err) => finish({ ok: false, status: 0, error: err?.message || "network error" }));
     req.write(bodyBuf);
@@ -552,16 +800,21 @@ function streamOllamaChat(
   });
 }
 
-async function generatePlainSummary(endpoint, model, rawPrompt, mode, fallback) {
+async function generatePlainSummary(endpoint, model, rawPrompt, mode, fallback, timeoutMs = 3000) {
   try {
     const snippet = rawPrompt.length > 450 ? rawPrompt.slice(0, 450) : rawPrompt;
     const res = await httpRequestJson(`${endpoint.ollamaBaseUrl}/api/chat`, {
       method: "POST",
       headers: endpoint.headers || {},
-      timeoutMs: 3000,
+      timeoutMs,
       body: {
         model,
+        keep_alive: getKeepAlive(),
         messages: [
+          {
+            role: "system",
+            content: STATIC_SYSTEM_PREFIX,
+          },
           {
             role: "user",
             content: `In 5-10 words of plain English (past tense, e.g. 'Summarized serial driver reliability fixes'), state what this task did. Output ONLY that one short phrase.\n\nMode: ${mode}\nPrompt: ${snippet}`,
@@ -579,6 +832,7 @@ async function generatePlainSummary(endpoint, model, rawPrompt, mode, fallback) 
 }
 
 export async function runLocalAide(input = {}) {
+  const overallStartedMs = Date.now();
   const disabled = await getLocalAiDisabledReason();
   if (disabled) {
     return {
@@ -586,6 +840,14 @@ export async function runLocalAide(input = {}) {
       text: `Local AI disabled (${disabled}). Local models cannot be used and are not required right now—proceed directly on the cloud model.`,
     };
   }
+
+  const initialBudgets = computeCallBudgets(input, "prompt", 0);
+  const localCmdTimeoutMs = initialBudgets.cacheShield
+    ? Math.max(3000, Math.min(12000, initialBudgets.syncCapMs - 3000))
+    : 60000;
+  const localFastOpTimeoutMs = initialBudgets.cacheShield
+    ? Math.max(2000, Math.min(8000, initialBudgets.syncCapMs - 3000))
+    : 20000;
 
   let rawCmdOut = "";
   let rawCmdCode = 0;
@@ -623,7 +885,7 @@ export async function runLocalAide(input = {}) {
 
   if (input.searchDir && input.pattern) {
     modeTag = "search";
-    let searchOut = runLocalSearch(String(input.searchDir), String(input.pattern));
+    let searchOut = runLocalSearch(String(input.searchDir), String(input.pattern), localFastOpTimeoutMs);
     if (!searchOut) searchOut = "(no matches)";
     if (searchOut === "(no matches)" || (!wantsDeepAnalysis && isCompactText(searchOut))) {
       return returnFastDirect(
@@ -638,7 +900,7 @@ export async function runLocalAide(input = {}) {
     prompt = `${prompt}\n\n=== SEARCH MATCHES (${input.pattern} in ${input.searchDir}) ===\n${searchOut}`;
   } else if (input.gitDiff) {
     modeTag = "diff";
-    let diffOut = runLocalGitDiff(String(input.repoDir || "."), Boolean(input.staged));
+    let diffOut = runLocalGitDiff(String(input.repoDir || "."), Boolean(input.staged), localFastOpTimeoutMs);
     if (!diffOut) diffOut = "(no diff)";
     if (diffOut === "(no diff)" || (!wantsDeepAnalysis && !rawUserPrompt && isCompactText(diffOut))) {
       return returnFastDirect(
@@ -653,7 +915,7 @@ export async function runLocalAide(input = {}) {
     prompt = `${prompt}\n\n=== GIT DIFF ===\n${diffOut}`;
   } else if (input.command) {
     modeTag = "triage";
-    const { code, out } = runLocalCommand(String(input.command), String(input.cwd || "."));
+    const { code, out } = runLocalCommand(String(input.command), String(input.cwd || "."), localCmdTimeoutMs);
     rawCmdCode = code;
     rawCmdOut = out;
     if (code === 0 && !wantsDeepAnalysis && isCompactText(out)) {
@@ -699,13 +961,14 @@ export async function runLocalAide(input = {}) {
 
   if (input.modeOverride) modeTag = String(input.modeOverride);
   const model = getModelName();
+  const effectiveSystemPrompt = buildSystemPrompt(systemPrompt);
   const promptBytes = Buffer.byteLength(prompt, "utf8");
   const jobId = crypto.randomBytes(6).toString("hex");
   const startedMs = Date.now();
   const taskSummary = getTaskSummary(prompt, modeTag);
 
   // Normalized SHA256 cache check (with 7-day TTL & LRU touch)
-  const cacheHash = getPromptHash(model, systemPrompt, prompt);
+  const cacheHash = getPromptHash(model, effectiveSystemPrompt, prompt);
   const cacheFile = join(CACHE_DIR, `${cacheHash}.txt`);
   const cacheMetaFile = join(CACHE_DIR, `${cacheHash}.meta.json`);
   if (existsSync(cacheFile)) {
@@ -759,6 +1022,13 @@ export async function runLocalAide(input = {}) {
     } catch {}
   }
 
+  if (process.env.LOCAL_AIDE_OFFLINE === "1") {
+    return {
+      isError: true,
+      text: "local-aide: offline (LOCAL_AIDE_OFFLINE=1) — no LLM call made. Proceed directly on the cloud model.",
+    };
+  }
+
   const endpoint = await resolveOllamaEndpoint();
   if (!endpoint) {
     recordLocalFailure("ServerPC Ollama unreachable", { immediateOpen: false });
@@ -768,23 +1038,30 @@ export async function runLocalAide(input = {}) {
     };
   }
 
-  const envBudgetMs = Number(process.env.LOCAL_AIDE_TIMEOUT_MS || 0);
-  const defaultBudgetMs = modeTag === "files" || modeTag === "write" || modeTag === "edit" ? 90000 : 60000;
-  const totalBudgetMs = Math.max(5000, Math.min(95000, Number(input.timeoutMs || envBudgetMs || defaultBudgetMs)));
-  const callDeadlineMs = startedMs + totalBudgetMs;
+  const budgets = computeCallBudgets(input, modeTag, promptBytes);
+  const { cacheShield, totalBudgetMs, maxSlotWaitMs, ttftMs, idleStreamMs } = budgets;
+  const callDeadlineMs = (cacheShield ? overallStartedMs : startedMs) + totalBudgetMs;
 
-  const slotWaitMs = Math.min(SLOT_WAIT_MAX_MS, Math.max(2000, callDeadlineMs - Date.now() - 3000));
+  const slotWaitMs = Math.min(
+    maxSlotWaitMs,
+    Math.max(cacheShield ? 500 : 2000, callDeadlineMs - Date.now() - (cacheShield ? 2000 : 3000))
+  );
   const slot = await acquireSlot(slotWaitMs);
   if (!slot) {
     recordLocalFailure("all local-aide slots busy", { immediateOpen: false });
-    return { isError: true, text: "local-aide: all 4 local-aide slots busy (failed fast after 12s) — proceed directly on the cloud model." };
+    return {
+      isError: true,
+      text: `local-aide: all 4 local-aide slots busy (failed fast after ${Math.max(1, Math.round(slotWaitMs / 1000))}s) — proceed directly on the cloud model.`,
+    };
   }
 
-  const messages = [];
-  if (systemPrompt.trim()) messages.push({ role: "system", content: systemPrompt });
-  messages.push({ role: "user", content: prompt });
+  const messages = [
+    { role: "system", content: effectiveSystemPrompt },
+    { role: "user", content: prompt },
+  ];
   const payload = {
     model,
+    keep_alive: getKeepAlive(),
     messages,
     stream: true,
     think: false,
@@ -803,11 +1080,9 @@ export async function runLocalAide(input = {}) {
     status: "running",
   });
 
-  const remainingMs = Math.max(4000, callDeadlineMs - Date.now());
-  const envTtftMs = Number(process.env.LOCAL_AIDE_TTFT_MS || 0);
-  const envIdleMs = Number(process.env.LOCAL_AIDE_IDLE_MS || 0);
-  const ttftMs = Number(input.ttftMs || envTtftMs || (promptBytes > 40000 ? 35000 : 25000));
-  const idleStreamMs = Number(input.idleStreamMs || envIdleMs || 15000);
+  const remainingMs = cacheShield
+    ? Math.max(1000, callDeadlineMs - Date.now())
+    : Math.max(4000, callDeadlineMs - Date.now());
   const genStart = Date.now();
   let res;
   try {
@@ -832,11 +1107,31 @@ export async function runLocalAide(input = {}) {
 
   const durationMs = Date.now() - genStart;
   if (!res.ok || !res.content) {
-    recordLocalFailure(res.error || "empty completion", { immediateOpen: Boolean(res.timedOut) });
+    if (!res.status) invalidateEndpointCache();
+    // A timeout caused by the caller's own short budget (hard timer, or a TTFT watchdog
+    // no shorter than the budget) says nothing about server health — don't trip the breaker.
+    const budgetLimited = Boolean(
+      res.timedOut && totalBudgetMs < BREAKER_MIN_BUDGET_MS && (!res.stalled || ttftMs >= remainingMs)
+    );
+    // bestEffort callers (e.g. post-compress hook) have a deterministic fallback, so a
+    // miss is not a failure: no breaker hit and no [FAILED] row in the monitor.
+    const bestEffort = input.bestEffort === true;
+    if (!budgetLimited && !bestEffort) {
+      const immediateOpen = Boolean(res.timedOut && (!cacheShield || !res.receivedTokens || res.stalled));
+      recordLocalFailure(res.error || "empty completion", { immediateOpen });
+    }
+    if (bestEffort && modeTag !== "triage") {
+      return { isError: true, text: `local-aide: ${res.error || "empty completion"} (best-effort; caller falls back)` };
+    }
     if (modeTag === "triage") {
-      const directOut = rawCmdOut.length > 8000
-        ? rawCmdOut.slice(0, 8000) + "\n...(truncated)"
-        : rawCmdOut;
+      const rawCmdBytes = Buffer.byteLength(rawCmdOut, "utf8");
+      let directOut = rawCmdOut;
+      if (rawCmdBytes > COMPACT_THRESHOLD_BYTES) {
+        const savedPath = archiveRawOutput(OUTPUTS_DIR, jobId, rawCmdOut);
+        const det = compactTextDeterministic(rawCmdOut, 1800);
+        const savedRef = savedPath ? `; full verbatim output saved to ${savedPath}` : "";
+        directOut = `${det}\n\n[Auto-compacted (deterministic) from ${(rawCmdBytes / 1024).toFixed(1)}KB -> ${(Buffer.byteLength(det, "utf8") / 1024).toFixed(1)}KB${savedRef}]`;
+      }
       const fallbackRec = {
         ts: new Date().toISOString(),
         jobId,
@@ -857,7 +1152,7 @@ export async function runLocalAide(input = {}) {
       sendTelemetry(endpoint, "/ingest/finish", fallbackRec);
       return {
         isError: false,
-        text: `[triage-direct: Ollama unavailable (${res.error || "empty completion"}); returning raw output, exit=${rawCmdCode}]\n${directOut}`,
+        text: `[triage-direct: Ollama unavailable (${res.error || "empty completion"}); returning compacted output, exit=${rawCmdCode}]\n${directOut}`,
       };
     }
     const errRec = {
@@ -878,7 +1173,11 @@ export async function runLocalAide(input = {}) {
     };
     writeLocalLogs(modeTag, endpoint.host, promptBytes, 0, errRec);
     sendTelemetry(endpoint, "/ingest/finish", errRec);
-    return { isError: true, text: `local-aide: ${res.error || "empty completion"}` };
+    const shieldNote =
+      cacheShield && res.timedOut && !res.stalled
+        ? " (Antigravity Cache-Shield sync cap — proceed on cloud model or run async via local_agent)"
+        : "";
+    return { isError: true, text: `local-aide: ${res.error || "empty completion"}${shieldNote}` };
   }
 
   recordLocalSuccess();
@@ -891,25 +1190,47 @@ export async function runLocalAide(input = {}) {
     tps = Math.round((cTok / (durationMs / 1000)) * 100) / 100;
   }
 
+  const rawReplyBytes = Buffer.byteLength(res.content, "utf8");
+  const needsCompaction =
+    !input.noAutoCompact &&
+    modeTag !== "compact" &&
+    modeTag !== "git" &&
+    rawReplyBytes > COMPACT_THRESHOLD_BYTES;
+
   const budgetLeftAfterGen = callDeadlineMs - Date.now();
+  const minSummaryBudgetMs = cacheShield
+    ? (needsCompaction ? 8500 : budgets.secondaryMinMs)
+    : 15000;
   const plainSummary = input.summaryOverride
     ? String(input.summaryOverride).replace(/\s+/g, " ").trim().slice(0, 90)
     : (modeTag === "git"
       ? `Git commit & push: ${res.content.split(/\r?\n/)[0].replace(/^["'`]+|["'`]+$/g, "").trim()}`.slice(0, 90)
-      : (budgetLeftAfterGen >= 15000
-        ? await generatePlainSummary(endpoint, model, prompt, modeTag, taskSummary)
+      : (budgetLeftAfterGen >= minSummaryBudgetMs
+        ? await generatePlainSummary(
+            endpoint,
+            model,
+            prompt,
+            modeTag,
+            taskSummary,
+            cacheShield ? Math.min(2500, Math.max(1000, budgetLeftAfterGen - 1500)) : 3000
+          )
         : taskSummary));
-  const rawReplyBytes = Buffer.byteLength(res.content, "utf8");
-  const compactResult = input.noAutoCompact
+
+  const budgetLeftForCompact = callDeadlineMs - Date.now();
+  const minCompactLlmMs = cacheShield ? budgets.secondaryMinMs : 12000;
+  const compactResult = !needsCompaction
     ? { compacted: false, text: res.content }
-    : (callDeadlineMs - Date.now() >= 20000
-      ? await compactLargeOutput(endpoint, model, res.content, jobId, { mode: modeTag })
-      : (rawReplyBytes > COMPACT_THRESHOLD_BYTES
-        ? {
-            compacted: true,
-            text: `${res.content.slice(0, 4000)}\n\n...(truncated due to time budget; full ${Math.round(rawReplyBytes / 1024)}KB response skipped secondary compaction)`,
-          }
-        : { compacted: false, text: res.content }));
+    : (budgetLeftForCompact >= minCompactLlmMs
+      ? await compactLargeOutput(endpoint, model, res.content, jobId, {
+          mode: modeTag,
+          timeoutMs: Math.min(45000, Math.max(3500, budgetLeftForCompact - 800)),
+          fallbackDeterministic: true,
+        })
+      : await compactLargeOutput(endpoint, model, res.content, jobId, {
+          mode: modeTag,
+          skipLlm: true,
+          fallbackDeterministic: true,
+        }));
   const finalContent = compactResult.text;
   const replyBytes = Buffer.byteLength(finalContent, "utf8");
 

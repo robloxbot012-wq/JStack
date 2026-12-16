@@ -10,6 +10,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using LocalAideMonitor.Services;
+using LocalAideMonitor.Theming;
 
 namespace LocalAideMonitor.Controls;
 
@@ -49,10 +50,23 @@ public partial class LossHistoryView : UserControl
         InitializeComponent();
         Loaded += async (_, _) =>
         {
+            ThemeManager.Instance.ThemeChanged += OnThemeChanged;
             if (_poller != null)
                 await RefreshFromServerAsync();
         };
+        Unloaded += (_, _) => ThemeManager.Instance.ThemeChanged -= OnThemeChanged;
     }
+
+    private void OnThemeChanged(AppAppearance _)
+    {
+        if (IsLoaded) RenderFromStore();
+    }
+
+    private SolidColorBrush ResBrush(string key, Color fallback)
+        => TryFindResource(key) as SolidColorBrush ?? new SolidColorBrush(fallback);
+
+    private static SolidColorBrush AlphaBrush(SolidColorBrush src, byte alpha)
+        => new(Color.FromArgb(alpha, src.Color.R, src.Color.G, src.Color.B));
 
     public void AttachPoller(StatsPoller poller)
     {
@@ -176,13 +190,24 @@ public partial class LossHistoryView : UserControl
         var smoothTrain = _currentSeries.SmoothedTrainLosses;
         var testPts = _currentSeries.TestPoints;
 
+        var trainBrush = ResBrush("SignalGitHub", Color.FromRgb(188, 140, 255));
+        var testBrush = ResBrush("SignalCursor", Color.FromRgb(57, 208, 216));
+        var localBrush = ResBrush("SignalLocal", Color.FromRgb(63, 185, 80));
+        var labelBrush = ResBrush("TextSecondary", Color.FromRgb(139, 148, 158));
+        var gridBrush = ResBrush("ChartGridStroke", Color.FromArgb(45, 139, 148, 158));
+        var cardBg = ResBrush("SurfaceCard", Color.FromRgb(22, 27, 34));
+        var cardElev = ResBrush("SurfaceCardElevated", Color.FromRgb(28, 33, 40));
+        var hairline = ResBrush("BorderHairline", Color.FromRgb(48, 54, 61));
+        var tintLocal = ResBrush("TintLocalBg", Color.FromRgb(22, 54, 32));
+        var crosshairBrush = ResBrush("ChartCrosshairStroke", Color.FromArgb(140, 240, 246, 252));
+
         if (rawTrain.Count == 0 && testPts.Count == 0)
         {
             var empty = new TextBlock
             {
                 Text = "No saved training or testing loss data matching this filter yet.",
                 FontSize = 13,
-                Foreground = new SolidColorBrush(Color.FromRgb(139, 148, 158))
+                Foreground = labelBrush
             };
             Canvas.SetLeft(empty, PadL + 20);
             Canvas.SetTop(empty, PadT + _plotH / 2 - 10);
@@ -205,8 +230,6 @@ public partial class LossHistoryView : UserControl
         _xSpan = Math.Max(1, Math.Max(rawTrain.Count - 1, maxTestStep));
 
         // 1. Horizontal gridlines & Y-axis labels
-        var gridBrush = new SolidColorBrush(Color.FromArgb(45, 139, 148, 158));
-        var labelBrush = new SolidColorBrush(Color.FromRgb(139, 148, 158));
         for (int i = 0; i <= 5; i++)
         {
             double frac = i / 5.0;
@@ -234,8 +257,8 @@ public partial class LossHistoryView : UserControl
         }
 
         // 2. Session/version dividers + AA Intelligence score badges
-        var boundBrush = new SolidColorBrush(Color.FromArgb(95, 139, 148, 158));
-        var promoBrush = new SolidColorBrush(Color.FromArgb(145, 63, 185, 80));
+        var boundBrush = AlphaBrush(labelBrush, 95);
+        var promoBrush = AlphaBrush(localBrush, 160);
         foreach (var b in _currentSeries.SessionBoundaries)
         {
             double x = MapX(b.GlobalIndex);
@@ -258,8 +281,8 @@ public partial class LossHistoryView : UserControl
                 : b.Label;
             var tagBorder = new Border
             {
-                Background = new SolidColorBrush(b.Promoted ? Color.FromArgb(190, 22, 54, 32) : Color.FromArgb(180, 28, 33, 40)),
-                BorderBrush = new SolidColorBrush(b.Promoted ? Color.FromRgb(46, 160, 67) : Color.FromRgb(48, 54, 61)),
+                Background = b.Promoted ? tintLocal : cardElev,
+                BorderBrush = b.Promoted ? localBrush : hairline,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(4),
                 Padding = new Thickness(5, 1, 5, 1),
@@ -267,8 +290,8 @@ public partial class LossHistoryView : UserControl
                 {
                     Text = badgeText,
                     FontFamily = new FontFamily("Consolas"),
-                    FontSize = 9.5,
-                    Foreground = b.Promoted ? new SolidColorBrush(Color.FromRgb(63, 185, 80)) : labelBrush
+                    FontSize = 10.0,
+                    Foreground = b.Promoted ? localBrush : labelBrush
                 }
             };
             Canvas.SetLeft(tagBorder, Math.Clamp(x + 4, PadL + 2, Math.Max(PadL + 2, PadL + _plotW - 140)));
@@ -286,7 +309,7 @@ public partial class LossHistoryView : UserControl
                 Y1 = bestY,
                 X2 = PadL + _plotW,
                 Y2 = bestY,
-                Stroke = new SolidColorBrush(Color.FromArgb(150, 63, 185, 80)),
+                Stroke = AlphaBrush(localBrush, 160),
                 StrokeThickness = 1.2,
                 StrokeDashArray = new DoubleCollection { 6, 4 }
             });
@@ -294,10 +317,10 @@ public partial class LossHistoryView : UserControl
             {
                 Text = $"best test {_currentSeries.Diagnosis.BestTestLoss.Value:F4}",
                 FontFamily = new FontFamily("Consolas"),
-                FontSize = 10,
-                Foreground = new SolidColorBrush(Color.FromRgb(63, 185, 80))
+                FontSize = 10.5,
+                Foreground = localBrush
             };
-            Canvas.SetLeft(bestTag, PadL + _plotW - 120);
+            Canvas.SetLeft(bestTag, PadL + _plotW - 130);
             Canvas.SetTop(bestTag, Math.Max(PadT + 2, bestY - 15));
             BigLossCanvas.Children.Add(bestTag);
         }
@@ -316,7 +339,7 @@ public partial class LossHistoryView : UserControl
             }
             var poly = new Polygon
             {
-                Fill = new SolidColorBrush(Color.FromArgb(26, 57, 208, 216)),
+                Fill = AlphaBrush(testBrush, 28),
                 StrokeThickness = 0
             };
             foreach (var p in upperPts) poly.Points.Add(p);
@@ -334,7 +357,7 @@ public partial class LossHistoryView : UserControl
             BigLossCanvas.Children.Add(new Polyline
             {
                 Points = new PointCollection(pts),
-                Stroke = new SolidColorBrush(Color.FromArgb(95, 188, 140, 255)),
+                Stroke = AlphaBrush(trainBrush, 95),
                 StrokeThickness = 1.25
             });
         }
@@ -349,7 +372,7 @@ public partial class LossHistoryView : UserControl
             BigLossCanvas.Children.Add(new System.Windows.Shapes.Path
             {
                 Data = BuildSmoothPath(pts),
-                Stroke = new SolidColorBrush(Color.FromRgb(188, 140, 255)),
+                Stroke = trainBrush,
                 StrokeThickness = 2.4
             });
         }
@@ -363,21 +386,19 @@ public partial class LossHistoryView : UserControl
                 BigLossCanvas.Children.Add(new System.Windows.Shapes.Path
                 {
                     Data = BuildSmoothPath(tScreen),
-                    Stroke = new SolidColorBrush(Color.FromRgb(57, 208, 216)),
+                    Stroke = testBrush,
                     StrokeThickness = 2.5
                 });
             }
 
-            var cyanBrush = new SolidColorBrush(Color.FromRgb(57, 208, 216));
-            var darkStroke = new SolidColorBrush(Color.FromRgb(13, 17, 23));
             foreach (var p in tScreen)
             {
                 var dot = new Ellipse
                 {
                     Width = 8,
                     Height = 8,
-                    Fill = cyanBrush,
-                    Stroke = darkStroke,
+                    Fill = testBrush,
+                    Stroke = cardBg,
                     StrokeThickness = 1.5
                 };
                 Canvas.SetLeft(dot, p.X - 4);
@@ -397,7 +418,7 @@ public partial class LossHistoryView : UserControl
             {
                 Text = $"step {stepVal}",
                 FontFamily = new FontFamily("Consolas"),
-                FontSize = 10,
+                FontSize = 10.5,
                 Foreground = labelBrush
             };
             Canvas.SetLeft(lbl, Math.Clamp(x - 18, PadL, PadL + _plotW - 44));
@@ -410,7 +431,7 @@ public partial class LossHistoryView : UserControl
         {
             Y1 = PadT,
             Y2 = PadT + _plotH,
-            Stroke = new SolidColorBrush(Color.FromArgb(140, 240, 246, 252)),
+            Stroke = crosshairBrush,
             StrokeThickness = 1,
             StrokeDashArray = new DoubleCollection { 3, 3 },
             Visibility = Visibility.Collapsed
@@ -419,8 +440,8 @@ public partial class LossHistoryView : UserControl
         {
             Width = 8,
             Height = 8,
-            Fill = new SolidColorBrush(Color.FromRgb(188, 140, 255)),
-            Stroke = Brushes.White,
+            Fill = trainBrush,
+            Stroke = cardBg,
             StrokeThickness = 1.5,
             Visibility = Visibility.Collapsed
         };
@@ -428,8 +449,8 @@ public partial class LossHistoryView : UserControl
         {
             Width = 10,
             Height = 10,
-            Fill = new SolidColorBrush(Color.FromRgb(57, 208, 216)),
-            Stroke = Brushes.White,
+            Fill = testBrush,
+            Stroke = cardBg,
             StrokeThickness = 1.5,
             Visibility = Visibility.Collapsed
         };

@@ -104,7 +104,7 @@ process.stdin.on("end", async () => {
     ).replace(/\\/g, "/");
 
     const isExemptPath =
-      /(^|\/)\.?local-aide\/scripts\/(guard-[^/]+\.mjs|training-guard\.mjs|track-local-call\.mjs|circuit-breaker\.mjs|hook-audit\.mjs)$/i.test(filePath) ||
+      /(^|\/)\.?local-aide\/scripts\/(guard-[^/]+\.mjs|post-compress-hook\.mjs|local-macros\.mjs|training-guard\.mjs|track-local-call\.mjs|circuit-breaker\.mjs|hook-audit\.mjs)$/i.test(filePath) ||
       /(^|\/)(?:users|home|root)\/[^/]+\/(\.gemini|\.cursor|\.agents)\//i.test(filePath) ||
       /(^|\/)(skills|rules|agents|brain|artifacts|docs|notes)\//i.test(filePath);
     if (isExemptPath) return emitAllow();
@@ -122,7 +122,7 @@ process.stdin.on("end", async () => {
 
     if (!(await isOllamaReachable())) return emitAllow();
 
-    const msg = `Blocked large new source write (${writeLineCount} lines > ${LARGE_WRITE_LINES}) on "${filePath}" without local offloading. Use local_write_file(path="${filePath}", instruction="...", contextFiles=[...]) so qwen4-35b-a3b:iq4xs authors it directly on disk with zero cloud output tokens (or draft via local_aide / local_agent_start first).`;
+    const msg = `Blocked large new source write (${writeLineCount} lines > ${LARGE_WRITE_LINES}) on "${filePath}" without local offloading. Use local_execute(mode="write_file", path="${filePath}", instruction="...", contextFiles=[...]) or local_execute(mode="apply_patch", edits=[...]) so qwen4-35b-a3b:iq4xs authors it directly on disk with zero cloud output tokens (legacy local_write_file / local_agent also supported).`;
     return emitDeny(msg, toolName || "write_file", filePath);
   } catch {
     return emitAllow();

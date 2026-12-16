@@ -117,6 +117,7 @@ async function checkG5() {
   assert(existsSync(localAmPath), "Client active-model.json missing");
   const localAm = JSON.parse(readFileSync(localAmPath, "utf8"));
   assert(Boolean(localAm.digest), "Client active-model.json missing digest");
+  // local-aide-test: live-ok — only imports pure hash helpers, makes no LLM calls.
   const { getPromptHash, getActiveModelGeneration } = await import("./local-aide-client.mjs");
   const gen = getActiveModelGeneration();
   const h = getPromptHash("qwen4-35b-a3b:iq4xs", "", "test");

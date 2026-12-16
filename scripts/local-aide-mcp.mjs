@@ -5,7 +5,13 @@ import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { runLocalAide } from "./local-aide-client.mjs";
-import { getMachineName, httpRequestJson, resolveMonitorEndpoint } from "./runtime-config.mjs";
+import {
+  runLocalApplyPatch,
+  runLocalCodeReview,
+  runLocalInvestigate,
+  runLocalTestFixLoop,
+} from "./local-macros.mjs";
+import { detectCallerPlatform, getMachineName, httpRequestJson, resolveMonitorEndpoint } from "./runtime-config.mjs";
 import { getLocalAiDisabledReason } from "./training-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -21,6 +27,7 @@ const CONFIG_PATH = join(ROOT_DIR, "swarm-config.json");
 const USAGE_LOG_FILE = join(STATE_DIR, "usage.log");
 const TELEMETRY_FILE = join(STATE_DIR, "telemetry.jsonl");
 const MAX_SKELETON_BYTES = 2 * 1024 * 1024;
+const MAX_LOCAL_OUTPUT_BYTES = 3072;
 
 const SKIP_DIRS = new Set([
   "node_modules", ".git", "dist", "build", "out", ".next", ".venv", "venv",
@@ -162,7 +169,46 @@ function formatAgentStatus(st) {
   return out;
 }
 
-function extractSkeleton(filePath, maxLines = 120) {
+function capOutputBytes(text, maxBytes = MAX_LOCAL_OUTPUT_BYTES) {
+  const s = String(text ?? "");
+  const totalBytes = Buffer.byteLength(s, "utf8");
+  if (totalBytes <= maxBytes) return s;
+  const note = `\n... (truncated from ${totalBytes}B to ${maxBytes}B cap)`;
+  const budget = Math.max(0, maxBytes - Buffer.byteLength(note, "utf8"));
+  const lines = s.split("\n");
+  const kept = [];
+  let used = 0;
+  for (const line of lines) {
+    const addBytes = Buffer.byteLength(line, "utf8") + (kept.length > 0 ? 1 : 0);
+    if (used + addBytes > budget) break;
+    kept.push(line);
+    used += addBytes;
+  }
+  if (kept.length > 0) return kept.join("\n") + note;
+  let out = "";
+  let bytes = 0;
+  for (const ch of s) {
+    const b = Buffer.byteLength(ch, "utf8");
+    if (bytes + b > budget) break;
+    out += ch;
+    bytes += b;
+  }
+  return out + note;
+}
+
+function normalizeMacroResult(res) {
+  if (typeof res === "string") return { isError: false, text: res };
+  if (res && typeof res === "object") {
+    const isError = typeof res.isError === "boolean" ? res.isError : res.ok === false;
+    if (typeof res.text === "string") return { isError, text: res.text };
+    if (typeof res.output === "string") return { isError, text: res.output };
+    if (typeof res.error === "string" && isError) return { isError: true, text: res.error };
+    return { isError, text: JSON.stringify(res, null, 2) };
+  }
+  return { isError: false, text: String(res ?? "") };
+}
+
+function extractSkeleton(filePath, maxLines = 60) {
   if (!existsSync(filePath)) return `=== ${filePath} (not found) ===`;
   const st = statSync(filePath);
   if (!st.isFile()) return `=== ${filePath} (not a file) ===`;
@@ -173,7 +219,7 @@ function extractSkeleton(filePath, maxLines = 120) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (SYMBOL_REGEXES.some((re) => re.test(line))) {
-      out.push(`L${i + 1}: ${line.trimEnd().slice(0, 140)}`);
+      out.push(`L${i + 1}: ${line.trimEnd().slice(0, 100)}`);
       count++;
       if (count >= maxLines) {
         out.push(`... (truncated at ${maxLines} symbols)`);
@@ -184,13 +230,13 @@ function extractSkeleton(filePath, maxLines = 120) {
   if (count === 0) {
     out.push(`(no top-level symbols matched; preview first 15 lines)`);
     for (let i = 0; i < Math.min(15, lines.length); i++) {
-      out.push(`L${i + 1}: ${lines[i].trimEnd().slice(0, 140)}`);
+      out.push(`L${i + 1}: ${lines[i].trimEnd().slice(0, 100)}`);
     }
   }
-  return out.join("\n");
+  return capOutputBytes(out.join("\n"), MAX_LOCAL_OUTPUT_BYTES);
 }
 
-function buildRepoMap(rootDir, maxFiles = 80) {
+function buildRepoMap(rootDir, maxFiles = 40) {
   if (!existsSync(rootDir)) return `Directory not found: ${rootDir}`;
   const files = [];
   const queue = [rootDir];
@@ -219,17 +265,17 @@ function buildRepoMap(rootDir, maxFiles = 80) {
       if (st.size > 512 * 1024) continue;
       const lines = readFileSync(f, "utf8").split(/\r?\n/);
       const syms = [];
-      for (let i = 0; i < lines.length && syms.length < 12; i++) {
+      for (let i = 0; i < lines.length && syms.length < 6; i++) {
         const l = lines[i];
         if (SYMBOL_REGEXES.some((re) => re.test(l))) {
-          syms.push(`L${i + 1}:${l.trim().slice(0, 80)}`);
+          syms.push(`L${i + 1}:${l.trim().slice(0, 60)}`);
         }
       }
       const rel = relative(rootDir, f) || f;
       blocks.push(`${rel} (${lines.length}L)${syms.length ? " -> " + syms.join(" | ") : ""}`);
     } catch {}
   }
-  return blocks.join("\n");
+  return capOutputBytes(blocks.join("\n"), MAX_LOCAL_OUTPUT_BYTES);
 }
 
 function stripOuterCodeFence(rawText) {
@@ -295,299 +341,173 @@ function send(msg) {
 }
 
 function runPsJson(payloadObj) {
-  return runLocalAide(payloadObj);
+  return runLocalAide({ callerPlatform: detectCallerPlatform(), ...payloadObj });
 }
 
 const TOOLS = [
   {
-    name: "local_aide",
+    name: "local_analyze",
     description:
-      "MANDATORY token-saver: Route bulk file reading (via files[]), code drafting, unit tests, refactoring diffs, summarize, reword, classify, extract, translate, name, outline, list, shorten, and status sentences to ServerPC qwen4-35b-a3b:iq4xs.",
+      "Read-only local qwen4 analysis (0 cloud tokens). Modes: prompt|files, read_smart (<=150L/skeleton/query), skeleton, repomap, search, diff, compact, investigate (graphify+files), code_review.",
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: "object",
       properties: {
-        prompt: { type: "string", description: "The task/prompt to send to qwen4-35b-a3b:iq4xs." },
-        files: {
-          type: "array",
-          items: { type: "string" },
-          description: "Optional file paths to read locally on disk without loading them into cloud context.",
-        },
-        systemPrompt: { type: "string", description: "Optional system prompt for the local model." },
-      },
-      required: ["prompt"],
-    },
-  },
-  {
-    name: "local_skeleton",
-    description:
-      "Instant zero-LLM structural outline: Returns imports, classes, functions, headings, and exact line numbers for files (3x-10x smaller than full reads). Use before surgical narrow-range read_file edits.",
-    annotations: { readOnlyHint: true },
-    inputSchema: {
-      type: "object",
-      properties: {
-        files: { type: "array", items: { type: "string" }, description: "File paths to outline." },
-        maxLines: { type: "number", description: "Max symbols per file (default 120)." },
-      },
-      required: ["files"],
-    },
-  },
-  {
-    name: "local_repomap",
-    description:
-      "Instant zero-LLM repository symbol map: Lists source files and top-level symbols in a directory so the cloud model navigates directly to target files without exploratory search/read loops.",
-    annotations: { readOnlyHint: true },
-    inputSchema: {
-      type: "object",
-      properties: {
-        dir: { type: "string", description: "Directory path to map." },
-        maxFiles: { type: "number", description: "Maximum files to include (default 80)." },
-      },
-      required: ["dir"],
-    },
-  },
-  {
-    name: "local_search",
-    description:
-      "Zero-cloud-token codebase search: Runs rg/Select-String locally in searchDir for pattern and summarizes matches via qwen4-35b-a3b:iq4xs.",
-    annotations: { readOnlyHint: true },
-    inputSchema: {
-      type: "object",
-      properties: {
-        searchDir: { type: "string", description: "Directory to search." },
-        pattern: { type: "string", description: "Regex or text pattern to search for." },
-        prompt: { type: "string", description: "What to extract or summarize from the matches." },
-      },
-      required: ["searchDir", "pattern", "prompt"],
-    },
-  },
-  {
-    name: "local_diff",
-    description:
-      "Zero-cloud-token git diff review: Runs git diff locally in repoDir and summarizes/reviews via qwen4-35b-a3b:iq4xs.",
-    annotations: { readOnlyHint: true },
-    inputSchema: {
-      type: "object",
-      properties: {
-        repoDir: { type: "string", description: "Git repository directory." },
-        staged: { type: "boolean", description: "If true, inspect staged changes (--staged)." },
-        prompt: { type: "string", description: "Optional review/commit-message instructions." },
-      },
-    },
-  },
-  {
-    name: "local_git",
-    description:
-      "MANDATORY zero-cloud-token git commit/push handler: Stages changes, uses qwen4-35b-a3b:iq4xs to draft a concise commit message from the staged diff, commits, and pushes to GitHub/remote.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        repoDir: { type: "string", description: "Git repository directory (defaults to workspace)." },
-        action: {
+        mode: {
           type: "string",
-          enum: ["commit_and_push", "commit", "push", "status"],
-          description: "Git operation to perform (default: commit_and_push).",
+          enum: ["prompt", "files", "read_smart", "skeleton", "repomap", "search", "diff", "compact", "investigate", "code_review"],
         },
-        message: { type: "string", description: "Optional explicit commit message; if omitted, qwen4 drafts one from the staged diff." },
-        files: {
-          type: "array",
-          items: { type: "string" },
-          description: "Optional specific file paths to stage (defaults to all changes via git add -A).",
+        prompt: { type: "string" },
+        files: { type: "array", items: { type: "string" } },
+        dir: { type: "string" },
+        pattern: { type: "string" },
+        repoDir: { type: "string" },
+        staged: { type: "boolean" },
+        text: { type: "string" },
+        goal: { type: "string" },
+        query: { type: "string" },
+        maxLines: { type: "number" },
+        maxFiles: { type: "number" },
+        focus: { type: "string" },
+        autoFix: { type: "boolean" },
+        systemPrompt: { type: "string" },
+      },
+      required: ["mode"],
+    },
+  },
+  {
+    name: "local_execute",
+    description:
+      "Local qwen4 execution & file edits. Modes: run_triage, write_file, edit_file, apply_patch (batched+syntaxCheck), test_fix_loop, git (stage/commit/push/status).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        mode: {
+          type: "string",
+          enum: ["run_triage", "write_file", "edit_file", "apply_patch", "test_fix_loop", "git"],
         },
-        remote: { type: "string", description: "Git remote name (default: origin)." },
-        branch: { type: "string", description: "Git branch/refspec to push (default: HEAD)." },
+        command: { type: "string" },
+        cwd: { type: "string" },
+        prompt: { type: "string" },
+        path: { type: "string" },
+        instruction: { type: "string" },
+        contextFiles: { type: "array", items: { type: "string" } },
+        overwrite: { type: "boolean" },
+        startLine: { type: "number" },
+        endLine: { type: "number" },
+        edits: { type: "array", items: { type: "object" } },
+        files: { type: "array", items: { type: "string" } },
+        maxIters: { type: "number" },
+        syntaxCheck: { type: "boolean" },
+        repoDir: { type: "string" },
+        action: { type: "string", enum: ["commit_and_push", "commit", "push", "status"] },
+        message: { type: "string" },
+        remote: { type: "string" },
+        branch: { type: "string" },
       },
+      required: ["mode"],
     },
   },
   {
-    name: "local_run_triage",
+    name: "local_agent",
     description:
-      "Zero-cloud-token build/test triage: Runs a command locally in cwd and has qwen4-35b-a3b:iq4xs triage long output or errors.",
+      "Manage up to 4 parallel local qwen4 agents (0 cloud tokens). Actions: start (tasks=[{name,prompt,owns,workspace,maxSteps}]), status, wait (waitMode='any'|'all', <=50s), swarm.",
     inputSchema: {
       type: "object",
       properties: {
-        command: { type: "string", description: "PowerShell command to execute locally." },
-        cwd: { type: "string", description: "Working directory." },
-        prompt: { type: "string", description: "Optional triage instructions." },
-      },
-      required: ["command"],
-    },
-  },
-  {
-    name: "local_compact",
-    description:
-      "Context compactor: Uses qwen4-35b-a3b:iq4xs to compress long text, logs, or /swarm worker handoffs into a dense <=200-token summary.",
-    annotations: { readOnlyHint: true },
-    inputSchema: {
-      type: "object",
-      properties: {
-        text: { type: "string", description: "Long context or handoff text to compact." },
-        goal: { type: "string", description: "What facts/decisions must be preserved." },
-      },
-      required: ["text"],
-    },
-  },
-  {
-    name: "local_swarm",
-    description:
-      "Quick one-shot parallel prompts: Runs up to 4 parallel qwen4-35b-a3b:iq4xs text prompts on ServerPC (no file/command tools). For real /swarm subagents that read/edit files and unlock cloud workers, use local_agent_start instead.",
-    annotations: { readOnlyHint: true },
-    inputSchema: {
-      type: "object",
-      properties: {
+        action: { type: "string", enum: ["start", "status", "wait", "swarm"] },
         tasks: {
           type: "array",
-          description: "List of worker tasks (runs up to 4 concurrently on qwen4-35b-a3b:iq4xs).",
-          items: {
-            type: "object",
-            properties: {
-              name: { type: "string", description: "Worker role/name." },
-              prompt: { type: "string", description: "Task prompt for this local worker." },
-              files: { type: "array", items: { type: "string" }, description: "Optional local file paths to read." },
-            },
-            required: ["prompt"],
-          },
-        },
-        systemPrompt: { type: "string", description: "Optional shared system prompt for all local workers." },
-      },
-      required: ["tasks"],
-    },
-  },
-  {
-    name: "local_agent_start",
-    description:
-      "MANDATORY /swarm Stage 1 & Stage 2 Dynamic Routing target: Spawns up to 4 concurrent real tool-calling local qwen4-35b-a3b:iq4xs agents (local-1..4, up to 60 steps each) with 0 cloud tokens. ALWAYS assign the first 4 sub-agents to the LONG, TEDIOUS, EASY, high-token-volume tasks (boilerplate, multi-file edits, unit tests, docs, migrations, refactors—NOT quick 5-second chores), and use local_agent_wait(waitMode='any') to get alerted the moment a slot frees up so you can assign the next tedious task.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        tasks: {
-          type: "array",
-          description: "Up to 4 concurrent local agent tasks to launch in parallel.",
+          description: "start: up to 4 agent tasks. swarm: up to 3 one-shot prompts ({name,prompt,files}).",
           items: {
             type: "object",
             properties: {
               name: { type: "string", description: "Short role name (e.g. 'parser-fix')." },
-              prompt: { type: "string", description: "Full task brief for this local agent." },
-              owns: {
-                type: "array",
-                items: { type: "string" },
-                description: "Workspace-relative file paths or globs this agent is permitted to write/edit.",
-              },
-              workspace: { type: "string", description: "Absolute path to the workspace root." },
-              maxSteps: { type: "number", description: "Optional step cap (default from swarm-config.json, 60; clamped to 1..100)." },
+              prompt: { type: "string", description: "Full task brief." },
+              owns: { type: "array", items: { type: "string" }, description: "Workspace-relative paths/globs this agent may edit." },
+              workspace: { type: "string", description: "Absolute workspace root." },
+              files: { type: "array", items: { type: "string" }, description: "swarm only: local files to read." },
+              maxSteps: { type: "number", description: "Optional step cap (default 30, max 60)." },
             },
             required: ["prompt"],
           },
         },
+        jobIds: { type: "array", items: { type: "string" } },
+        timeoutSec: { type: "number" },
+        waitMode: { type: "string", enum: ["any", "all"] },
+        systemPrompt: { type: "string" },
       },
-      required: ["tasks"],
-    },
-  },
-  {
-    name: "local_agent_status",
-    description:
-      "Check status, current step, last action, files changed, tok/s, and summary/error of local qwen4 agents launched by local_agent_start.",
-    annotations: { readOnlyHint: true },
-    inputSchema: {
-      type: "object",
-      properties: {
-        jobIds: {
-          type: "array",
-          items: { type: "string" },
-          description: "Job IDs returned by local_agent_start (omit to list recent agents).",
-        },
-      },
-    },
-  },
-  {
-    name: "local_agent_wait",
-    description:
-      "Wait up to 50 seconds for local qwen4 agents. With waitMode='any' (default when >1 jobIds), returns immediately as soon as ANY agent finishes and frees a slot so the orchestrator can decide what tedious task runs next; with waitMode='all', waits until all finish.",
-    annotations: { readOnlyHint: true },
-    inputSchema: {
-      type: "object",
-      properties: {
-        jobIds: {
-          type: "array",
-          items: { type: "string" },
-          description: "Job IDs returned by local_agent_start.",
-        },
-        timeoutSec: { type: "number", description: "Max seconds to wait (capped at 50)." },
-        waitMode: {
-          type: "string",
-          enum: ["any", "all"],
-          description: "'any' wakes as soon as any 1 agent finishes and frees a slot (default for >1 jobIds); 'all' waits for all agents.",
-        },
-      },
-      required: ["jobIds"],
-    },
-  },
-  {
-    name: "local_write_file",
-    description:
-      "HIGH-SAVINGS direct file authoring: ServerPC qwen4-35b-a3b:iq4xs reads optional contextFiles locally, generates the full file, writes it directly to disk, and returns ONLY a compact manifest + skeleton (~10 lines) so you spend ~0 cloud output tokens. Use for new boilerplate, tests, scripts, configs, or >60-line files.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        path: { type: "string", description: "Absolute target file path to create or overwrite." },
-        instruction: { type: "string", description: "Clear specification of the file to write." },
-        contextFiles: {
-          type: "array",
-          items: { type: "string" },
-          description: "Optional local file paths qwen4 should read directly from disk as reference.",
-        },
-        systemPrompt: { type: "string", description: "Optional coding conventions or extra constraints." },
-        overwrite: { type: "boolean", description: "Allow overwriting an existing file (default true)." },
-      },
-      required: ["path", "instruction"],
-    },
-  },
-  {
-    name: "local_edit_file",
-    description:
-      "HIGH-SAVINGS direct file editing: ServerPC qwen4-35b-a3b:iq4xs reads the target file locally, computes validated exact search/replace edits, applies them atomically to disk, and returns ONLY a compact diff summary. Use for repetitive/tedious edits, docstrings, logging, validation, or multi-line refactors.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        path: { type: "string", description: "Absolute path of the existing file to edit." },
-        instruction: { type: "string", description: "Clear description of the edits to apply." },
-        contextFiles: {
-          type: "array",
-          items: { type: "string" },
-          description: "Optional extra reference files for qwen4 to read locally.",
-        },
-        startLine: { type: "number", description: "Optional 1-indexed start line to scope the edit window." },
-        endLine: { type: "number", description: "Optional 1-indexed end line to scope the edit window." },
-      },
-      required: ["path", "instruction"],
-    },
-  },
-  {
-    name: "local_read_smart",
-    description:
-      "Zero-block smart file reader: If total lines <= maxLines (default 150) and no query is given, returns exact line-numbered text instantly (0 LLM wait). If larger without a query, returns an instant symbol skeleton. If a query is given on larger files, qwen4 extracts only the relevant snippets and exact line numbers.",
-    annotations: { readOnlyHint: true },
-    inputSchema: {
-      type: "object",
-      properties: {
-        files: {
-          type: "array",
-          items: { type: "string" },
-          description: "Absolute file paths to inspect.",
-        },
-        query: {
-          type: "string",
-          description: "Optional question or symbol/logic to extract with exact line numbers.",
-        },
-        maxLines: {
-          type: "number",
-          description: "Threshold for instant full line-numbered read when query is omitted (default 150).",
-        },
-      },
-      required: ["files"],
+      required: ["action"],
     },
   },
 ];
+
+const LEGACY_TOOL_OP = {
+  local_aide: "analyze:prompt",
+  local_skeleton: "analyze:skeleton",
+  local_repomap: "analyze:repomap",
+  local_search: "analyze:search",
+  local_diff: "analyze:diff",
+  local_compact: "analyze:compact",
+  local_read_smart: "analyze:read_smart",
+  local_run_triage: "execute:run_triage",
+  local_write_file: "execute:write_file",
+  local_edit_file: "execute:edit_file",
+  local_git: "execute:git",
+  local_swarm: "agent:swarm",
+  local_agent_start: "agent:start",
+  local_agent_status: "agent:status",
+  local_agent_wait: "agent:wait",
+};
+
+const ANALYZE_MODES = new Set([
+  "prompt",
+  "files",
+  "read_smart",
+  "skeleton",
+  "repomap",
+  "search",
+  "diff",
+  "compact",
+  "investigate",
+  "code_review",
+]);
+
+const EXECUTE_MODES = new Set([
+  "run_triage",
+  "write_file",
+  "edit_file",
+  "apply_patch",
+  "test_fix_loop",
+  "git",
+]);
+
+const AGENT_ACTIONS = new Set(["start", "status", "wait", "swarm"]);
+
+function resolveOperation(toolName, args) {
+  if (toolName === "local_analyze") {
+    const mode = String(args?.mode ?? "").trim().toLowerCase();
+    if (!mode) return { errorText: "local_analyze: mode is required" };
+    if (!ANALYZE_MODES.has(mode)) return { errorText: `local_analyze: unknown mode '${mode}'` };
+    return { op: mode === "files" ? "analyze:prompt" : `analyze:${mode}` };
+  }
+  if (toolName === "local_execute") {
+    const mode = String(args?.mode ?? "").trim().toLowerCase();
+    if (!mode) return { errorText: "local_execute: mode is required" };
+    if (!EXECUTE_MODES.has(mode)) return { errorText: `local_execute: unknown mode '${mode}'` };
+    return { op: `execute:${mode}` };
+  }
+  if (toolName === "local_agent") {
+    const action = String(args?.action ?? "").trim().toLowerCase();
+    if (!action) return { errorText: "local_agent: action is required" };
+    if (!AGENT_ACTIONS.has(action)) return { errorText: `local_agent: unknown action '${action}'` };
+    return { op: `agent:${action}` };
+  }
+  if (Object.prototype.hasOwnProperty.call(LEGACY_TOOL_OP, toolName)) {
+    return { op: LEGACY_TOOL_OP[toolName] };
+  }
+  return { unknownTool: true };
+}
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 
@@ -609,7 +529,7 @@ rl.on("line", async (line) => {
       result: {
         protocolVersion: "2024-11-05",
         capabilities: { tools: {} },
-        serverInfo: { name: "local-aide", version: "3.3.0" },
+        serverInfo: { name: "local-aide", version: "4.0.0" },
       },
     });
     return;
@@ -626,12 +546,22 @@ rl.on("line", async (line) => {
     try {
       const a = params?.arguments ?? {};
       const name = params?.name;
+      const resolved = resolveOperation(name, a);
+      if (resolved.unknownTool) {
+        send({ jsonrpc: "2.0", id, error: { code: -32601, message: `Unknown tool: ${name}` } });
+        return;
+      }
+      if (resolved.errorText) {
+        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: resolved.errorText }], isError: true } });
+        return;
+      }
+      const op = resolved.op;
 
-      if (name === "local_skeleton") {
+      if (op === "analyze:skeleton") {
         const t0 = performance.now();
         const files = Array.isArray(a.files) ? a.files.map(String) : [];
-        const maxLines = Number(a.maxLines || 120);
-        const text = files.map((f) => extractSkeleton(f, maxLines)).join("\n\n");
+        const maxLines = Number(a.maxLines || 60);
+        const text = capOutputBytes(files.map((f) => extractSkeleton(f, maxLines)).join("\n\n"), MAX_LOCAL_OUTPUT_BYTES);
         let inBytes = 0;
         let rawTokens = 0;
         for (const f of files) {
@@ -651,10 +581,10 @@ rl.on("line", async (line) => {
         return;
       }
 
-      if (name === "local_repomap") {
+      if (op === "analyze:repomap") {
         const t0 = performance.now();
-        const dir = String(a.dir || defaultWorkspace());
-        const text = buildRepoMap(dir, Number(a.maxFiles || 80));
+        const dir = String(a.dir || a.repoDir || defaultWorkspace());
+        const text = buildRepoMap(dir, Number(a.maxFiles || 40));
         const outTokens = countBpeTokens(text);
         const label = `Mapped ${dir.split(/[\\/]/).filter(Boolean).pop() || dir}`;
         recordLocalTool("repomap", outTokens, performance.now() - t0, Buffer.byteLength(dir, "utf8"), Buffer.byteLength(text, "utf8"), label);
@@ -662,7 +592,56 @@ rl.on("line", async (line) => {
         return;
       }
 
-      if (name === "local_agent_start") {
+      if (op === "analyze:investigate") {
+        const rawRes = await runLocalInvestigate({
+          query: a.query || a.prompt,
+          dir: a.dir || a.repoDir || defaultWorkspace(),
+          maxFiles: a.maxFiles || 6,
+        });
+        const { isError, text } = normalizeMacroResult(rawRes);
+        if (!isError) touchLocalSessionFiles(true);
+        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError } });
+        return;
+      }
+
+      if (op === "analyze:code_review") {
+        const rawRes = await runLocalCodeReview({
+          repoDir: a.repoDir || a.dir || defaultWorkspace(),
+          staged: Boolean(a.staged),
+          autoFix: Boolean(a.autoFix),
+          focus: String(a.focus || a.prompt || ""),
+        });
+        const { isError, text } = normalizeMacroResult(rawRes);
+        if (!isError) touchLocalSessionFiles(true);
+        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError } });
+        return;
+      }
+
+      if (op === "execute:apply_patch") {
+        const rawRes = await runLocalApplyPatch({
+          edits: a.edits,
+          syntaxCheck: a.syntaxCheck !== false,
+        });
+        const { isError, text } = normalizeMacroResult(rawRes);
+        if (!isError) touchLocalSessionFiles(true);
+        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError } });
+        return;
+      }
+
+      if (op === "execute:test_fix_loop") {
+        const rawRes = await runLocalTestFixLoop({
+          command: a.command,
+          cwd: a.cwd || defaultWorkspace(),
+          files: a.files || [],
+          maxIters: a.maxIters || 4,
+        });
+        const { isError, text } = normalizeMacroResult(rawRes);
+        if (!isError) touchLocalSessionFiles(true);
+        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError } });
+        return;
+      }
+
+      if (op === "agent:start") {
         const disabled = await getLocalAiDisabledReason();
         if (disabled) {
           send({
@@ -752,7 +731,7 @@ rl.on("line", async (line) => {
         return;
       }
 
-      if (name === "local_agent_status") {
+      if (op === "agent:status") {
         const MAX_LOCAL_SLOTS = 4;
         mkdirSync(AGENTS_DIR, { recursive: true });
         let ids = Array.isArray(a.jobIds) ? a.jobIds.map(String).filter(Boolean) : [];
@@ -789,7 +768,7 @@ rl.on("line", async (line) => {
         return;
       }
 
-      if (name === "local_agent_wait") {
+      if (op === "agent:wait") {
         const MAX_LOCAL_SLOTS = 4;
         const ids = Array.isArray(a.jobIds) ? a.jobIds.map(String).filter(Boolean) : [];
         if (ids.length === 0) {
@@ -832,7 +811,7 @@ rl.on("line", async (line) => {
         return;
       }
 
-      if (name === "local_swarm") {
+      if (op === "agent:swarm") {
         const disabled = await getLocalAiDisabledReason();
         if (disabled) {
           send({
@@ -876,7 +855,7 @@ rl.on("line", async (line) => {
         return;
       }
 
-      if (name === "local_git") {
+      if (op === "execute:git") {
         const disabled = await getLocalAiDisabledReason();
         if (disabled) {
           send({
@@ -889,7 +868,7 @@ rl.on("line", async (line) => {
           });
           return;
         }
-        const repoDir = String(a.repoDir || defaultWorkspace());
+        const repoDir = String(a.repoDir || a.cwd || defaultWorkspace());
         const action = String(a.action || "commit_and_push").toLowerCase();
         const remote = String(a.remote || "origin").trim() || "origin";
         const branch = String(a.branch || "HEAD").trim() || "HEAD";
@@ -957,7 +936,7 @@ rl.on("line", async (line) => {
         return;
       }
 
-      if (name === "local_read_smart") {
+      if (op === "analyze:read_smart") {
         const t0 = performance.now();
         const files = Array.isArray(a.files) ? a.files.map((x) => String(x || "").trim()).filter(Boolean) : [];
         if (files.length === 0) {
@@ -999,7 +978,7 @@ rl.on("line", async (line) => {
           return;
         }
         if (!query) {
-          const skelText = files.map((f) => extractSkeleton(f, 120)).join("\n\n");
+          const skelText = capOutputBytes(files.map((f) => extractSkeleton(f, 60)).join("\n\n"), MAX_LOCAL_OUTPUT_BYTES);
           const outTokens = countBpeTokens(skelText);
           const savedTokens = Math.max(0, rawTokens - outTokens);
           touchLocalSessionFiles(false);
@@ -1008,7 +987,7 @@ rl.on("line", async (line) => {
             jsonrpc: "2.0",
             id,
             result: {
-              content: [{ type: "text", text: `${skelText}\n\n[Tip: Pass query="..." to local_read_smart to extract specific logic via qwen4, or use read_file with StartLine/EndLine.]` }],
+              content: [{ type: "text", text: `${skelText}\n\n[Tip: Pass query="..." to local_analyze(mode="read_smart") to extract specific logic via qwen4, or use read_file with StartLine/EndLine.]` }],
               isError: false,
             },
           });
@@ -1032,7 +1011,7 @@ rl.on("line", async (line) => {
         return;
       }
 
-      if (name === "local_write_file") {
+      if (op === "execute:write_file") {
         const targetPath = String(a.path ?? "").trim();
         const instruction = String(a.instruction ?? "").trim();
         const overwrite = a.overwrite !== false;
@@ -1082,7 +1061,7 @@ rl.on("line", async (line) => {
         return;
       }
 
-      if (name === "local_edit_file") {
+      if (op === "execute:edit_file") {
         const targetPath = String(a.path ?? "").trim();
         const instruction = String(a.instruction ?? "").trim();
         const contextFiles = Array.isArray(a.contextFiles) ? a.contextFiles.map((x) => String(x || "").trim()).filter(Boolean) : [];
@@ -1176,47 +1155,47 @@ rl.on("line", async (line) => {
       }
 
       let psPayload = null;
-      if (name === "local_aide") {
+      if (op === "analyze:prompt") {
         const prompt = String(a.prompt ?? "").trim();
         const files = Array.isArray(a.files) ? a.files.map(String).filter(Boolean) : [];
         if (!prompt && files.length === 0) {
-          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "local_aide: empty prompt" }], isError: true } });
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `${name}: empty prompt` }], isError: true } });
           return;
         }
         psPayload = { prompt, files, systemPrompt: String(a.systemPrompt ?? "") };
-      } else if (name === "local_search") {
+      } else if (op === "analyze:search") {
         const pattern = String(a.pattern ?? "").trim();
         if (!pattern) {
-          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "local_search: empty pattern" }], isError: true } });
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `${name}: empty pattern` }], isError: true } });
           return;
         }
         psPayload = {
-          searchDir: String(a.searchDir || defaultWorkspace()),
+          searchDir: String(a.dir || a.searchDir || a.repoDir || defaultWorkspace()),
           pattern,
           prompt: String(a.prompt ?? "").trim() || "Summarize matches.",
         };
-      } else if (name === "local_diff") {
+      } else if (op === "analyze:diff") {
         psPayload = {
           gitDiff: true,
-          repoDir: String(a.repoDir || defaultWorkspace()),
+          repoDir: String(a.repoDir || a.dir || defaultWorkspace()),
           staged: Boolean(a.staged),
           prompt: String(a.prompt ?? "").trim() || "Summarize and review this git diff.",
         };
-      } else if (name === "local_run_triage") {
+      } else if (op === "execute:run_triage") {
         const command = String(a.command ?? "").trim();
         if (!command) {
-          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "local_run_triage: empty command" }], isError: true } });
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `${name}: empty command` }], isError: true } });
           return;
         }
         psPayload = {
           command,
-          cwd: String(a.cwd || defaultWorkspace()),
+          cwd: String(a.cwd || a.repoDir || defaultWorkspace()),
           prompt: String(a.prompt ?? "").trim() || "Triage this command output.",
         };
-      } else if (name === "local_compact") {
+      } else if (op === "analyze:compact") {
         const rawText = String(a.text ?? "").trim();
         if (!rawText) {
-          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "local_compact: empty text" }], isError: true } });
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `${name}: empty text` }], isError: true } });
           return;
         }
         const goal = a.goal ? ` Preserve: ${a.goal}` : "";

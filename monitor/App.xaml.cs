@@ -7,7 +7,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using LocalAideMonitor.Models;
+using LocalAideMonitor.Motion;
 using LocalAideMonitor.Services;
+using LocalAideMonitor.Services.Collectors;
+using LocalAideMonitor.Theming;
 using Forms = System.Windows.Forms;
 
 namespace LocalAideMonitor;
@@ -21,14 +24,20 @@ public partial class App : System.Windows.Application
     private Icon? _iconGreen;
     private Icon? _iconAmber;
     private Icon? _iconRed;
+
     private TelemetryStore? _store;
     private StatsPoller? _poller;
+    private SettingsStore? _settingsStore;
+    private CloudTelemetryCoordinator? _cloudCoord;
+    private GitHubCollector? _githubCollector;
+
     private MainWindow? _mainWindow;
     private MiniBarWindow? _miniBar;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        ThemeManager.Instance.Initialize(this);
 
         if (e.Args.Any(a => a.Equals("--self-test", StringComparison.OrdinalIgnoreCase)))
         {
@@ -62,14 +71,22 @@ public partial class App : System.Windows.Application
         var stateDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             "local-aide", "state");
+
         _store = new TelemetryStore(stateDir);
         _poller = new StatsPoller(_store);
-        _mainWindow = new MainWindow(_poller);
-        _miniBar = new MiniBarWindow(_poller, OpenDashboard);
+        _settingsStore = new SettingsStore(stateDir);
+        var settings = _settingsStore.LoadSettings();
+        _cloudCoord = new CloudTelemetryCoordinator(_settingsStore);
+        _githubCollector = new GitHubCollector(stateDir, settings.GitHubRefreshIntervalSeconds);
+
+        _mainWindow = new MainWindow(_poller, _settingsStore, _cloudCoord, _githubCollector);
+        _miniBar = new MiniBarWindow(_poller, OpenDashboard, _cloudCoord);
 
         SetupTrayIcon();
         _poller.SnapshotUpdated += snap => Dispatcher.BeginInvoke(new Action(() => UpdateTray(snap)));
         _poller.Start();
+        _cloudCoord.Start();
+        _githubCollector.Start();
 
         if (!startMinimized)
         {
@@ -101,12 +118,48 @@ public partial class App : System.Windows.Application
                 Environment.Exit(3);
                 return;
             }
-            // Verify WPF XAML initialization of MainWindow and LossHistoryWindow does not throw
+
+            // Exercise spring math convergence
+            double p = 0, v = 0;
+            bool settled = false;
+            for (int i = 0; i < 400; i++)
+            {
+                var st = SpringSolver.Step(p, v, 100.0, 1.0 / 120.0, SpringSpec.UiDefault);
+                p = st.Position; v = st.Velocity;
+                if (st.IsSettled) { settled = true; break; }
+            }
+            if (!settled)
+            {
+                Environment.Exit(4);
+                return;
+            }
+
+            // Exercise Light, Dark, and HighContrast live theme swaps + window/view initialization
+            ThemeManager.Instance.ApplyThemeOverrideForTest(AppAppearance.Light);
+            ThemeManager.Instance.ApplyThemeOverrideForTest(AppAppearance.HighContrast);
+            ThemeManager.Instance.ApplyThemeOverrideForTest(AppAppearance.Dark);
+            ThemeManager.Instance.ApplyThemeOverrideForTest(null);
+
             using var poller = new StatsPoller(store);
-            var mw = new MainWindow(poller);
+            var settingsStore = new SettingsStore(stateDir);
+            using var cloudCoord = new CloudTelemetryCoordinator(settingsStore);
+            await cloudCoord.RefreshAsync();
+            using var ghCollector = new GitHubCollector(stateDir);
+
+            var mw = new MainWindow(poller, settingsStore, cloudCoord, ghCollector);
+            mw.NavigateTo(NavSection.Local);
+            mw.NavigateTo(NavSection.Cloud);
+            mw.NavigateTo(NavSection.GitHub);
+            mw.NavigateTo(NavSection.Overview);
+            mw.OpenSettings();
+
+            var mb = new MiniBarWindow(poller, () => { }, cloudCoord);
             var lhw = new LossHistoryWindow(poller);
-            mw.Close();
+
+            mb.Close();
             lhw.Close();
+            mw.Close();
+
             Environment.Exit(0);
         }
         catch
@@ -129,8 +182,19 @@ public partial class App : System.Windows.Application
 
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add("Open Dashboard", null, (_, _) => OpenDashboard());
+        menu.Items.Add("Overview", null, (_, _) => OpenSection(NavSection.Overview));
+        menu.Items.Add("Local LLMs & Training", null, (_, _) => OpenSection(NavSection.Local));
+        menu.Items.Add("Cloud AI Analytics", null, (_, _) => OpenSection(NavSection.Cloud));
+        menu.Items.Add("GitHub Activity", null, (_, _) => OpenSection(NavSection.GitHub));
+        menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("Toggle Compact Mini-Bar", null, (_, _) => ToggleMiniBar());
-        menu.Items.Add("Refresh Now", null, async (_, _) => { if (_poller != null) await _poller.PollOnceAsync(); });
+        menu.Items.Add("Settings...", null, (_, _) => { OpenDashboard(); _mainWindow?.OpenSettings(); });
+        menu.Items.Add("Refresh Now", null, async (_, _) =>
+        {
+            if (_poller != null) await _poller.PollOnceAsync();
+            if (_cloudCoord != null) await _cloudCoord.RefreshAsync();
+            if (_githubCollector != null) await _githubCollector.RefreshAsync();
+        });
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => ExitApp());
         _trayIcon.ContextMenuStrip = menu;
@@ -138,6 +202,12 @@ public partial class App : System.Windows.Application
         {
             if (args.Button == Forms.MouseButtons.Left) OpenDashboard();
         };
+    }
+
+    private void OpenSection(NavSection sec)
+    {
+        OpenDashboard();
+        _mainWindow?.NavigateTo(sec);
     }
 
     private void UpdateTray(StatsSnapshot snap)
@@ -202,6 +272,9 @@ public partial class App : System.Windows.Application
         _iconAmber?.Dispose();
         _iconRed?.Dispose();
         _poller?.Dispose();
+        _cloudCoord?.Dispose();
+        _githubCollector?.Dispose();
+        ThemeManager.Instance.Dispose();
         _showWaitHandle?.Unregister(null);
         _showEvent?.Dispose();
         try { _mutex?.ReleaseMutex(); } catch { }

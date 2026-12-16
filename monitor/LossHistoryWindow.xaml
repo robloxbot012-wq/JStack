@@ -5,9 +5,9 @@
         Title="Total Saved Training &amp; Testing Loss Graph — Local-Aide Monitor"
         Width="1160" Height="720" MinWidth="860" MinHeight="560"
         WindowStartupLocation="CenterOwner"
-        Background="{StaticResource BgCanvas}"
-        Foreground="{StaticResource TextPrimary}"
-        FontFamily="Segoe UI">
+        Background="{DynamicResource SurfaceWindow}"
+        Foreground="{DynamicResource TextPrimary}"
+        FontFamily="{StaticResource UiFontFamily}">
     <Grid Margin="16">
         <controls:LossHistoryView x:Name="PopupLossView" ShowPopOutButton="False"/>
     </Grid>

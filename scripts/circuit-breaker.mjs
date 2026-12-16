@@ -51,7 +51,14 @@ export function getCircuitBreakerReason() {
   return null;
 }
 
+// Test runs (LOCAL_AIDE_TEST=1) must never touch the production breaker file;
+// tests that exercise the breaker set LOCAL_AIDE_CIRCUIT_FILE to a temp path.
+function isIsolatedTestRun() {
+  return process.env.LOCAL_AIDE_TEST === "1" && !process.env.LOCAL_AIDE_CIRCUIT_FILE;
+}
+
 export function recordLocalSuccess() {
+  if (isIsolatedTestRun()) return;
   const st = readCircuitState();
   if (st.consecutiveFailures > 0 || st.openUntilMs > 0) {
     writeCircuitState({ consecutiveFailures: 0, openUntilMs: 0, lastFailureMs: 0, lastError: "" });
@@ -59,6 +66,7 @@ export function recordLocalSuccess() {
 }
 
 export function recordLocalFailure(reason = "timeout", { immediateOpen = false, cooldownMs = 0 } = {}) {
+  if (isIsolatedTestRun()) return readCircuitState();
   const now = Date.now();
   const prev = readCircuitState();
   const withinWindow = prev.lastFailureMs > 0 && now - prev.lastFailureMs <= FAILURE_WINDOW_MS;

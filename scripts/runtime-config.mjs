@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
@@ -15,6 +15,95 @@ export const DEFAULT_MODEL = "qwen4-35b-a3b:iq4xs";
 export const DEFAULT_OLLAMA_PORT = 11434;
 export const DEFAULT_MONITOR_PORT = 11435;
 export const DEFAULT_LAN_HOSTS = ["127.0.0.1", "192.168.137.1", "192.168.1.29", "100.68.207.44"];
+export const ENDPOINT_CACHE_TTL_MS = 5000;
+
+let _ollamaEndpointCache = null;
+let _ollamaEndpointInFlight = null;
+let _monitorEndpointCache = null;
+let _monitorEndpointInFlight = null;
+
+function getEndpointCacheKey() {
+  let cfgSig = "";
+  try {
+    if (existsSync(CONFIG_PATH)) {
+      const st = statSync(CONFIG_PATH);
+      cfgSig = `${st.mtimeMs}:${st.size}`;
+    }
+  } catch {}
+  return [
+    process.env.LOCAL_AIDE_FORCE_REMOTE ?? "",
+    process.env.LOCAL_AIDE_URL ?? "",
+    process.env.LOCAL_AIDE_TOKEN ?? "",
+    cfgSig,
+  ].join("|");
+}
+
+function shouldBypassEndpointCache(opts = {}) {
+  return Boolean(
+    opts?.bypassCache ||
+    process.env.LOCAL_AIDE_FORCE_REMOTE === "1" ||
+    process.env.LOCAL_AIDE_NO_ENDPOINT_CACHE === "1"
+  );
+}
+
+function cloneEndpoint(ep) {
+  if (!ep) return null;
+  return { ...ep, headers: { ...(ep.headers || {}) } };
+}
+
+export function invalidateEndpointCache() {
+  _ollamaEndpointCache = null;
+  _monitorEndpointCache = null;
+}
+
+export function detectCallerPlatform(explicitPlatform = "") {
+  const direct = String(explicitPlatform || process.env.LOCAL_AIDE_PLATFORM || "").trim().toLowerCase();
+  if (direct === "antigravity" || direct === "agy") return "antigravity";
+  if (direct === "cursor") return "cursor";
+  if (direct === "cli" || direct === "terminal" || direct === "shell") return "cli";
+
+  const argv = Array.isArray(process.argv) ? process.argv : [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = String(argv[i] || "");
+    if (arg === "--platform" && argv[i + 1]) {
+      const v = String(argv[i + 1]).trim().toLowerCase();
+      if (v === "antigravity" || v === "agy") return "antigravity";
+      if (v === "cursor") return "cursor";
+      if (v === "cli") return "cli";
+    } else if (arg.startsWith("--platform=")) {
+      const v = arg.slice("--platform=".length).trim().toLowerCase();
+      if (v === "antigravity" || v === "agy") return "antigravity";
+      if (v === "cursor") return "cursor";
+      if (v === "cli") return "cli";
+    }
+  }
+
+  if (
+    process.env.ANTIGRAVITY_CONVERSATION_ID ||
+    process.env.ANTIGRAVITY_AGENT ||
+    process.env.ANTIGRAVITY_SESSION_ID ||
+    process.env.ANTIGRAVITY_WORKSPACE ||
+    process.env.AGY_CONVERSATION_ID ||
+    process.env.AGY_AGENT_ID
+  ) {
+    return "antigravity";
+  }
+
+  if (
+    process.env.CURSOR_WORKSPACE ||
+    process.env.CURSOR_TRACE_ID ||
+    process.env.CURSOR_AGENT ||
+    process.env.CURSOR_SESSION_ID ||
+    process.env.CURSOR_VERSION ||
+    String(process.env.TERM_PROGRAM || "").toLowerCase() === "cursor" ||
+    String(process.env.VSCODE_GIT_ASKPASS_NODE || "").toLowerCase().includes("cursor") ||
+    String(process.env.VSCODE_IPC_HOOK_CLI || "").toLowerCase().includes("cursor")
+  ) {
+    return "cursor";
+  }
+
+  return "cli";
+}
 
 export function getMachineName() {
   return process.env.COMPUTERNAME || os.hostname() || "local";
@@ -143,7 +232,7 @@ export function httpRequestJson(urlStr, { method = "GET", headers = {}, body = n
   });
 }
 
-export async function resolveOllamaEndpoint() {
+async function probeOllamaEndpointUncached() {
   const cfg = loadUserConfig();
   const ollamaPort = Number(cfg.ollamaPort || DEFAULT_OLLAMA_PORT);
   const monitorPort = Number(cfg.monitorPort || DEFAULT_MONITOR_PORT);
@@ -183,7 +272,36 @@ export async function resolveOllamaEndpoint() {
   return null;
 }
 
-export async function resolveMonitorEndpoint() {
+export async function resolveOllamaEndpoint(opts = {}) {
+  const bypass = shouldBypassEndpointCache(opts);
+  const key = getEndpointCacheKey();
+  const now = Date.now();
+
+  if (!bypass && _ollamaEndpointCache && _ollamaEndpointCache.key === key && now < _ollamaEndpointCache.expiresAt) {
+    return cloneEndpoint(_ollamaEndpointCache.value);
+  }
+  if (!bypass && _ollamaEndpointInFlight && _ollamaEndpointInFlight.key === key) {
+    return cloneEndpoint(await _ollamaEndpointInFlight.promise);
+  }
+
+  const promise = probeOllamaEndpointUncached();
+  if (!bypass) {
+    _ollamaEndpointInFlight = { key, promise };
+  }
+  try {
+    const res = await promise;
+    if (!bypass && !shouldBypassEndpointCache(opts) && getEndpointCacheKey() === key) {
+      _ollamaEndpointCache = { key, expiresAt: Date.now() + ENDPOINT_CACHE_TTL_MS, value: res };
+    }
+    return cloneEndpoint(res);
+  } finally {
+    if (_ollamaEndpointInFlight?.promise === promise) {
+      _ollamaEndpointInFlight = null;
+    }
+  }
+}
+
+async function probeMonitorEndpointUncached() {
   const cfg = loadUserConfig();
   const monitorPort = Number(cfg.monitorPort || DEFAULT_MONITOR_PORT);
 
@@ -210,6 +328,35 @@ export async function resolveMonitorEndpoint() {
   return null;
 }
 
-export async function isOllamaReachable() {
-  return Boolean(await resolveOllamaEndpoint());
+export async function resolveMonitorEndpoint(opts = {}) {
+  const bypass = shouldBypassEndpointCache(opts);
+  const key = getEndpointCacheKey();
+  const now = Date.now();
+
+  if (!bypass && _monitorEndpointCache && _monitorEndpointCache.key === key && now < _monitorEndpointCache.expiresAt) {
+    return cloneEndpoint(_monitorEndpointCache.value);
+  }
+  if (!bypass && _monitorEndpointInFlight && _monitorEndpointInFlight.key === key) {
+    return cloneEndpoint(await _monitorEndpointInFlight.promise);
+  }
+
+  const promise = probeMonitorEndpointUncached();
+  if (!bypass) {
+    _monitorEndpointInFlight = { key, promise };
+  }
+  try {
+    const res = await promise;
+    if (!bypass && !shouldBypassEndpointCache(opts) && getEndpointCacheKey() === key) {
+      _monitorEndpointCache = { key, expiresAt: Date.now() + ENDPOINT_CACHE_TTL_MS, value: res };
+    }
+    return cloneEndpoint(res);
+  } finally {
+    if (_monitorEndpointInFlight?.promise === promise) {
+      _monitorEndpointInFlight = null;
+    }
+  }
+}
+
+export async function isOllamaReachable(opts = {}) {
+  return Boolean(await resolveOllamaEndpoint(opts));
 }

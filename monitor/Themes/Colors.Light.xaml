@@ -1,0 +1,67 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- Surfaces & Chrome -->
+    <Color x:Key="SurfaceWindowColor">#F5F5F7</Color>
+    <Color x:Key="SurfaceSidebarColor">#ECECEF</Color>
+    <Color x:Key="SurfaceCardColor">#FFFFFF</Color>
+    <Color x:Key="SurfaceCardElevatedColor">#FAFAFC</Color>
+    <Color x:Key="SurfaceControlColor">#E8E8ED</Color>
+    <Color x:Key="SurfaceControlHoverColor">#DCDCE4</Color>
+    <Color x:Key="BorderHairlineColor">#D2D2D7</Color>
+    <Color x:Key="ScrimModalColor">#40000000</Color>
+
+    <SolidColorBrush x:Key="SurfaceWindow" Color="{StaticResource SurfaceWindowColor}"/>
+    <SolidColorBrush x:Key="SurfaceSidebar" Color="{StaticResource SurfaceSidebarColor}"/>
+    <SolidColorBrush x:Key="SurfaceCard" Color="{StaticResource SurfaceCardColor}"/>
+    <SolidColorBrush x:Key="SurfaceCardElevated" Color="{StaticResource SurfaceCardElevatedColor}"/>
+    <SolidColorBrush x:Key="SurfaceControl" Color="{StaticResource SurfaceControlColor}"/>
+    <SolidColorBrush x:Key="SurfaceControlHover" Color="{StaticResource SurfaceControlHoverColor}"/>
+    <SolidColorBrush x:Key="BorderHairline" Color="{StaticResource BorderHairlineColor}"/>
+    <SolidColorBrush x:Key="ScrimModal" Color="{StaticResource ScrimModalColor}"/>
+
+    <!-- MiniBar translucent frosted pill (light appearance) -->
+    <SolidColorBrush x:Key="MiniBarBackground" Color="#E6FFFFFF"/>
+    <SolidColorBrush x:Key="MiniBarHighlightBorder" Color="#B0FFFFFF"/>
+
+    <!-- Foreground & Semantic Signal Colors (Verified >= 4.54:1 across all 4 surfaces) -->
+    <SolidColorBrush x:Key="TextPrimary" Color="#1D1D1F"/>
+    <SolidColorBrush x:Key="TextSecondary" Color="#515154"/>
+    <SolidColorBrush x:Key="TextTertiary" Color="#616166"/>
+
+    <SolidColorBrush x:Key="AccentPrimary" Color="#0066CC"/>
+    <SolidColorBrush x:Key="AccentButtonBg" Color="#0066CC"/>
+    <SolidColorBrush x:Key="OnAccentText" Color="#FFFFFF"/>
+
+    <SolidColorBrush x:Key="SignalLocal" Color="#14722F"/>
+    <SolidColorBrush x:Key="SignalCloud" Color="#0066CC"/>
+    <SolidColorBrush x:Key="SignalGemini" Color="#4B4ACF"/>
+    <SolidColorBrush x:Key="SignalGrok" Color="#9A4D00"/>
+    <SolidColorBrush x:Key="SignalCursor" Color="#0E7490"/>
+    <SolidColorBrush x:Key="SignalGitHub" Color="#6E40C9"/>
+    <SolidColorBrush x:Key="SignalWarning" Color="#9A5B00"/>
+    <SolidColorBrush x:Key="SignalDanger" Color="#C41C13"/>
+
+    <!-- Subtle tint fills for badges/pills -->
+    <SolidColorBrush x:Key="TintLocalBg" Color="#E6F4EA"/>
+    <SolidColorBrush x:Key="TintBlueBg" Color="#E8F1FC"/>
+    <SolidColorBrush x:Key="TintWarningBg" Color="#FEF3DC"/>
+    <SolidColorBrush x:Key="TintDangerBg" Color="#FDEAEA"/>
+    <SolidColorBrush x:Key="TintPurpleBg" Color="#F1ECFC"/>
+
+    <!-- Chart grid & hover tokens -->
+    <SolidColorBrush x:Key="ChartGridStroke" Color="#261D1D1F"/>
+    <SolidColorBrush x:Key="ChartCrosshairStroke" Color="#881D1D1F"/>
+    <SolidColorBrush x:Key="ScrollThumbIdle" Color="#C4C4CC"/>
+    <SolidColorBrush x:Key="ScrollThumbHover" Color="#9E9EA8"/>
+    <SolidColorBrush x:Key="ScrollThumbDrag" Color="#787882"/>
+
+    <!-- Backward-compatible semantic aliases for Local views & LossHistoryView -->
+    <SolidColorBrush x:Key="BgCanvas" Color="#F5F5F7"/>
+    <SolidColorBrush x:Key="BgCard" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="BgCardAlt" Color="#FAFAFC"/>
+    <SolidColorBrush x:Key="AccentGreen" Color="#14722F"/>
+    <SolidColorBrush x:Key="AccentBlue" Color="#0066CC"/>
+    <SolidColorBrush x:Key="AccentAmber" Color="#9A5B00"/>
+    <SolidColorBrush x:Key="AccentRed" Color="#C41C13"/>
+    <SolidColorBrush x:Key="AccentPurple" Color="#6E40C9"/>
+</ResourceDictionary>

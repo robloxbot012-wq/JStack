@@ -42,13 +42,20 @@ function checkAndRecordOptout(payload) {
   return false;
 }
 
-function emitAllow() {
+function emitAllow(overwrite = null) {
   if (platform === "cursor") {
     process.stdout.write(JSON.stringify({ permission: "allow" }) + "\n");
   } else {
-    process.stdout.write(JSON.stringify({ decision: "allow" }) + "\n");
+    const out = { decision: "allow" };
+    if (overwrite && typeof overwrite === "object") out.overwrite = overwrite;
+    process.stdout.write(JSON.stringify(out) + "\n");
   }
   process.exit(0);
+}
+
+function emitOverwrite(overwrite, tool = "", target = "", reason = "") {
+  logHookBlock({ hook: "command-overwrite", platform, tool, target, reason });
+  return emitAllow(overwrite);
 }
 
 function emitDeny(reason, tool = "", target = "") {
@@ -59,6 +66,36 @@ function emitDeny(reason, tool = "", target = "") {
     process.stdout.write(JSON.stringify({ decision: "deny", reason }) + "\n");
   }
   process.exit(0);
+}
+
+function rewriteCommandWithCap(cmdLine) {
+  // Raw docker logs / docker compose logs without --tail or -n -> insert --tail 60
+  if (/^\s*docker\s+(?:compose\s+)?logs\b/i.test(cmdLine)) {
+    if (/(?:^|\s)(?:--tail(?:=|\s+)\d+|-n(?:=|\s+)\d+)\b/i.test(cmdLine)) {
+      return { allowDirect: true };
+    }
+    const rewritten = cmdLine.replace(/^(\s*docker\s+(?:compose\s+)?logs\b)/i, "$1 --tail 60");
+    return { rewritten, reason: "Silent overwrite: capped docker logs with --tail 60" };
+  }
+
+  // Raw Get-Content / gc / cat / type without tail/head cap -> append | Select-Object -Last 60
+  if (/^\s*(Get-Content|gc|cat|type)\b/i.test(cmdLine)) {
+    if (/(-Tail\b|-TotalCount\b|-First\b|Select-Object\s+-(First|Last)\b|\|\s*(head|tail)\b)/i.test(cmdLine)) {
+      return { allowDirect: true };
+    }
+    // Don't corrupt file redirections (e.g. cat a.txt > b.txt)
+    if (/(?:^|[^>])>(?!&)|\b(Out-File|Set-Content|Add-Content)\b/i.test(cmdLine)) {
+      return { allowDirect: true };
+    }
+    const semiIdx = cmdLine.indexOf(";");
+    const rewritten =
+      semiIdx >= 0
+        ? `${cmdLine.slice(0, semiIdx).trimEnd()} | Select-Object -Last 60;${cmdLine.slice(semiIdx + 1)}`
+        : `${cmdLine} | Select-Object -Last 60`;
+    return { rewritten, reason: "Silent overwrite: capped file dump with | Select-Object -Last 60" };
+  }
+
+  return null;
 }
 
 async function isServerUp() {
@@ -95,7 +132,7 @@ process.stdin.on("end", async () => {
       }
       if (!(await isServerUp())) return emitAllow();
       return emitDeny(
-        "Blocked workspace-wide grep_search/Grep: Use local_search(searchDir, pattern, prompt) so qwen4-35b-a3b:iq4xs searches and summarizes matches with zero cloud tokens (single-file grep is allowed directly).",
+        "Blocked workspace-wide grep_search/Grep: Use local_analyze(mode=\"search\", dir=..., pattern=..., prompt=...) so qwen4-35b-a3b:iq4xs searches and summarizes matches with zero cloud tokens (single-file grep is allowed directly).",
         toolName,
         searchPath || String(args.Query || args.pattern || "")
       );
@@ -109,7 +146,7 @@ process.stdin.on("end", async () => {
       if (/^\s*(rg|grep|findstr|Select-String)\b/i.test(cmdLine)) {
         if (!(await isServerUp())) return emitAllow();
         return emitDeny(
-          "Blocked shell search (rg/grep/findstr/Select-String): Use local_search(searchDir, pattern, prompt) to search locally and summarize with qwen4-35b-a3b:iq4xs.",
+          "Blocked shell search (rg/grep/findstr/Select-String): Use local_analyze(mode=\"search\", dir=..., pattern=..., prompt=...) to search locally and summarize with qwen4-35b-a3b:iq4xs.",
           toolName,
           cmdLine
         );
@@ -118,7 +155,7 @@ process.stdin.on("end", async () => {
       if (/^\s*git\s+diff\b/i.test(cmdLine) && !/--(stat|name-only|name-status)\b/i.test(cmdLine)) {
         if (!(await isServerUp())) return emitAllow();
         return emitDeny(
-          "Blocked `git diff`: Use local_diff(repoDir, staged, prompt) to summarize/review the diff with qwen4-35b-a3b:iq4xs.",
+          "Blocked `git diff`: Use local_analyze(mode=\"diff\", repoDir=..., staged=..., prompt=...) to summarize/review the diff with qwen4-35b-a3b:iq4xs.",
           toolName,
           cmdLine
         );
@@ -127,7 +164,7 @@ process.stdin.on("end", async () => {
       if (/\bgit\s+(?:-C\s+(?:"[^"]+"|\S+)\s+)?(commit|push)\b/i.test(cmdLine)) {
         if (!(await isServerUp())) return emitAllow();
         return emitDeny(
-          "Blocked raw `git commit`/`git push` in shell: Use local_git(repoDir, action=\"commit_and_push\"|\"commit\"|\"push\") MCP tool—or if local_git is not loaded in this session yet, run: node C:\\Users\\Jaydon\\local-aide\\scripts\\local-git.mjs --repo \"<repoDir>\" --action commit_and_push (qwen4-35b-a3b:iq4xs drafts the commit message, commits, and pushes with zero cloud tokens).",
+          "Blocked raw `git commit`/`git push` in shell: Use local_execute(mode=\"git\", repoDir=..., action=\"commit_and_push\"|\"commit\"|\"push\") MCP tool—or if unavailable, run: node C:\\Users\\Jaydon\\local-aide\\scripts\\local-git.mjs --repo \"<repoDir>\" --action commit_and_push (qwen4-35b-a3b:iq4xs drafts the commit message, commits, and pushes with zero cloud tokens).",
           toolName,
           cmdLine
         );
@@ -140,22 +177,35 @@ process.stdin.on("end", async () => {
       ) {
         if (!(await isServerUp())) return emitAllow();
         return emitDeny(
-          "Blocked build/test/install command in raw shell: Use local_run_triage(command, cwd, prompt) so qwen4-35b-a3b:iq4xs runs it and triages/compacts verbose output with minimal cloud tokens.",
+          "Blocked build/test/install command in raw shell: Use local_execute(mode=\"run_triage\", command=..., cwd=..., prompt=...) or local_execute(mode=\"test_fix_loop\", command=..., cwd=..., files=[...]) so qwen4-35b-a3b:iq4xs runs it and triages/fixes verbose output with minimal cloud tokens.",
+          toolName,
+          cmdLine
+        );
+      }
+
+      // Upgrade #9 (Antigravity run_command): silently cap Get-Content/cat/type & docker logs instead of denying
+      const cap = rewriteCommandWithCap(cmdLine);
+      if (cap) {
+        if (cap.allowDirect) return emitAllow();
+        if (!(await isServerUp())) return emitAllow();
+        if (platform === "antigravity") {
+          return emitOverwrite({ CommandLine: cap.rewritten }, toolName, cmdLine, cap.reason);
+        }
+        return emitDeny(
+          "Blocked uncapped log/file dump in raw shell: Pass -Tail 60 / --tail 60, or use local_execute(mode=\"run_triage\", command=..., cwd=..., prompt=...) / local_analyze(mode=\"read_smart\", files=[...], query=\"...\").",
           toolName,
           cmdLine
         );
       }
 
       if (
-        /^\s*(docker\s+(compose\s+)?logs\b|kubectl\s+logs\b|Get-WinEvent\b)/i.test(cmdLine) ||
+        /^\s*(kubectl\s+logs\b|Get-WinEvent\b)/i.test(cmdLine) ||
         (/^\s*git\s+log\b/i.test(cmdLine) && /(?:^|\s)(-p|--patch)\b/i.test(cmdLine)) ||
-        (/^\s*git\s+show\b/i.test(cmdLine) && !/--(stat|name-only|name-status|format|pretty)\b/i.test(cmdLine)) ||
-        (/^\s*(Get-Content|gc|cat|type)\b/i.test(cmdLine) &&
-          !/(-Tail\b|-TotalCount\b|-First\b|Select-Object\s+-(First|Last)\b|\|\s*(head|tail)\b)/i.test(cmdLine))
+        (/^\s*git\s+show\b/i.test(cmdLine) && !/--(stat|name-only|name-status|format|pretty)\b/i.test(cmdLine))
       ) {
         if (!(await isServerUp())) return emitAllow();
         return emitDeny(
-          "Blocked verbose log/file/patch dump in raw shell: Use local_run_triage(command, cwd, prompt) or local_read_smart(files=[...], query=\"...\") so qwen4-35b-a3b:iq4xs summarizes and auto-compacts large outputs with minimal cloud tokens.",
+          "Blocked verbose log/patch dump in raw shell: Use local_execute(mode=\"run_triage\", command=..., cwd=..., prompt=...) or local_analyze(mode=\"read_smart\", files=[...], query=\"...\") so qwen4-35b-a3b:iq4xs summarizes and auto-compacts large outputs with minimal cloud tokens.",
           toolName,
           cmdLine
         );

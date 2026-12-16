@@ -53,20 +53,36 @@ if (Test-Path -LiteralPath $cbPath) {
     } catch {}
 }
 
+$toolCacheDir = Join-Path (Join-Path $PSScriptRoot 'state') 'tool-cache'
+$toolCacheCount = 0
+$toolCacheBytes = 0L
+if (Test-Path -LiteralPath $toolCacheDir) {
+    $tcFiles = @(Get-ChildItem -LiteralPath $toolCacheDir -Filter '*.log' -File -ErrorAction SilentlyContinue)
+    $toolCacheCount = $tcFiles.Count
+    foreach ($f in $tcFiles) { $toolCacheBytes += $f.Length }
+}
+$toolCacheKB = [Math]::Round($toolCacheBytes / 1024.0, 1)
+Write-Host ""
+Write-Host "Tool-cache archive: $toolCacheCount files (${toolCacheKB} KB in state\tool-cache)"
+
 $blocksPath = Join-Path (Join-Path $PSScriptRoot 'state') 'hook-blocks.jsonl'
 if (Test-Path -LiteralPath $blocksPath) {
-    $blockLines = Get-Content -LiteralPath $blocksPath -Encoding UTF8 | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    $blockLines = @(Get-Content -LiteralPath $blocksPath -Encoding UTF8 | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     $byHook = @{}
+    $overwriteCount = 0
+    $denyCount = 0
     foreach ($bl in $blockLines) {
         try {
             $b = $bl | ConvertFrom-Json
-            $k = "$($b.hook)/$($b.platform)"
+            $hName = [string]$b.hook
+            $k = "$hName/$($b.platform)"
             if (-not $byHook.ContainsKey($k)) { $byHook[$k] = 0 }
             $byHook[$k]++
+            if ($hName -like '*-overwrite') { $overwriteCount++ } else { $denyCount++ }
         } catch {}
     }
-    Write-Host "Hook blocks logged: $($blockLines.Count)"
+    Write-Host "Hook events logged: $($blockLines.Count) ($denyCount denials, $overwriteCount silent overwrites)"
     $byHook.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object {
-        Write-Host ("  {0,-22} {1}" -f $_.Key, $_.Value)
+        Write-Host ("  {0,-28} {1}" -f $_.Key, $_.Value)
     }
 }

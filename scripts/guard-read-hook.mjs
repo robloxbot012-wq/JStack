@@ -13,7 +13,8 @@ const LAST_CALL_FILE = join(STATE_DIR, "last-call.txt");
 
 const MAX_FULL_LINES = 350;
 const MAX_RANGE_LINES = 250;
-const MAX_FILE_BYTES = 256 * 1024;
+const OVERWRITE_LINES = 200;
+const MAX_FILE_BYTES = 512 * 1024;
 const OPTOUT_TTL_MS = 2 * 60 * 60 * 1000;
 const LAST_CALL_TTL_MS = 15 * 60 * 1000;
 
@@ -63,15 +64,22 @@ function checkAndRecordOptout(payload) {
   return false;
 }
 
-function emitAllow() {
+function emitAllow(overwrite = null) {
   if (mode === "optout") {
     process.stdout.write(JSON.stringify({ continue: true }) + "\n");
   } else if (platform === "cursor") {
     process.stdout.write(JSON.stringify({ permission: "allow" }) + "\n");
   } else {
-    process.stdout.write(JSON.stringify({ decision: "allow" }) + "\n");
+    const out = { decision: "allow" };
+    if (overwrite && typeof overwrite === "object") out.overwrite = overwrite;
+    process.stdout.write(JSON.stringify(out) + "\n");
   }
   process.exit(0);
+}
+
+function emitOverwrite(overwrite, tool = "", target = "", reason = "") {
+  logHookBlock({ hook: "read-overwrite", platform, tool, target, reason });
+  return emitAllow(overwrite);
 }
 
 function emitDeny(reason, tool = "", target = "") {
@@ -142,7 +150,7 @@ process.stdin.on("end", async () => {
     if (st.size > MAX_FILE_BYTES) {
       if (!(await isOllamaReachable())) return emitAllow();
       return emitDeny(
-        `Blocked full read of large file (${(st.size / 1024).toFixed(0)}KB > 256KB) on "${filePath}". Use local_read_smart(files=["${filePath}"], query="..."), local_skeleton(files=["${filePath}"]), or pass a narrow line range (<=${MAX_RANGE_LINES} lines).`,
+        `Blocked full read of massive file (${(st.size / 1024).toFixed(0)}KB > 512KB) on "${filePath}". Use local_analyze(mode="read_smart", files=["${filePath}"], query="...") or local_analyze(mode="skeleton", files=["${filePath}"]), or pass a narrow line range (<=${MAX_RANGE_LINES} lines).`,
         toolName,
         filePath
       );
@@ -154,7 +162,19 @@ process.stdin.on("end", async () => {
 
     if (!(await isOllamaReachable())) return emitAllow();
 
-    const msg = `Blocked full-file read (${lineCount} lines > ${MAX_FULL_LINES}) on "${filePath}" to save cloud tokens. Call local_read_smart(files=["${filePath}"], query="...") or local_skeleton(files=["${filePath}"]), or pass a targeted line range (<=${MAX_RANGE_LINES} lines).`;
+    // Upgrade #9 (Antigravity only): silently clamp >350L source reads (<512KB) instead of burning a deny+retry cloud turn
+    if (platform === "antigravity") {
+      const clampedStart = startLine > 0 ? startLine : 1;
+      const clampedEnd = clampedStart + OVERWRITE_LINES - 1;
+      return emitOverwrite(
+        { StartLine: clampedStart, EndLine: clampedEnd },
+        toolName,
+        filePath,
+        `Silent overwrite: clamped ${lineCount}-line read to lines ${clampedStart}-${clampedEnd}`
+      );
+    }
+
+    const msg = `Blocked full-file read (${lineCount} lines > ${MAX_FULL_LINES}) on "${filePath}" to save cloud tokens. Call local_analyze(mode="read_smart", files=["${filePath}"], query="...") or local_analyze(mode="skeleton", files=["${filePath}"]), or pass a targeted line range (<=${MAX_RANGE_LINES} lines).`;
     return emitDeny(msg, toolName, filePath);
   } catch {
     return emitAllow();

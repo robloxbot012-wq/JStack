@@ -1,0 +1,130 @@
+<UserControl x:Class="LocalAideMonitor.Views.GitHubView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:LocalAideMonitor.Controls"
+             xmlns:motion="clr-namespace:LocalAideMonitor.Motion">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="0,0,4,4">
+            <!-- Account & Sync Status Banner -->
+            <Border Style="{DynamicResource AppleCardStyle}" Padding="14,10" Margin="0,0,0,12">
+                <DockPanel>
+                    <Button DockPanel.Dock="Right"
+                            Content="Sync GitHub"
+                            Style="{DynamicResource AppleSecondaryButton}"
+                            motion:FluidBehaviors.PressScaleEnabled="True"
+                            Click="RefreshGitHub_Click"/>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border x:Name="GhStatusPill" CornerRadius="8" Padding="8,3" Background="{DynamicResource TintPurpleBg}" Margin="0,0,10,0">
+                            <TextBlock x:Name="GhStatusBadge" Text="● Live" Style="{DynamicResource TypeCaption}" Foreground="{DynamicResource SignalGitHub}" FontWeight="SemiBold"/>
+                        </Border>
+                        <TextBlock x:Name="GhAccountText" Text="@robloxbot012-wq" Style="{DynamicResource TypeHeadline}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                        <TextBlock x:Name="GhSyncMetaText" Text="Waiting for sync..." Style="{DynamicResource TypeCallout}" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <!-- 4 GitHub KPI Cards -->
+            <UniformGrid Columns="4" Margin="0,0,0,12">
+                <Border Style="{DynamicResource AppleCardStyle}" Margin="0,0,6,0">
+                    <StackPanel>
+                        <TextBlock Text="PUSHES" Style="{DynamicResource TypeCaption}" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="KpiPushes" Text="0" Style="{DynamicResource TypeHeroMetric}" Foreground="{DynamicResource SignalGitHub}" Margin="0,4,0,2"/>
+                        <TextBlock Text="Recent PushEvents" Style="{DynamicResource TypeCallout}"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{DynamicResource AppleCardStyle}" Margin="6,0,6,0">
+                    <StackPanel>
+                        <TextBlock Text="COMMITS PUSHED" Style="{DynamicResource TypeCaption}" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="KpiCommits" Text="0" Style="{DynamicResource TypeHeroMetric}" Margin="0,4,0,2"/>
+                        <TextBlock Text="Across repositories" Style="{DynamicResource TypeCallout}"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{DynamicResource AppleCardStyle}" Margin="6,0,6,0">
+                    <StackPanel>
+                        <TextBlock Text="PRS OPENED" Style="{DynamicResource TypeCaption}" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="KpiPrsOpened" Text="0" Style="{DynamicResource TypeHeroMetric}" Foreground="{DynamicResource AccentPrimary}" Margin="0,4,0,2"/>
+                        <TextBlock Text="Created in window" Style="{DynamicResource TypeCallout}"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{DynamicResource AppleCardStyle}" Margin="6,0,0,0">
+                    <StackPanel>
+                        <TextBlock Text="PRS MERGED" Style="{DynamicResource TypeCaption}" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="KpiPrsMerged" Text="0" Style="{DynamicResource TypeHeroMetric}" Foreground="{DynamicResource SignalLocal}" Margin="0,4,0,2"/>
+                        <TextBlock x:Name="KpiMergeRate" Text="0% merge rate" Style="{DynamicResource TypeCallout}"/>
+                    </StackPanel>
+                </Border>
+            </UniformGrid>
+
+            <!-- GitHub 52-Week Contributions Calendar Heatmap -->
+            <Border Style="{DynamicResource AppleCardStyle}" Margin="0,0,0,12">
+                <controls:GitHubContributionCalendar x:Name="ContributionCalendar"/>
+            </Border>
+
+            <!-- Daily Cadence Chart -->
+            <Border Style="{DynamicResource AppleCardStyle}" Height="205" Margin="0,0,0,12">
+                <controls:TelemetryCharts x:Name="CadenceChart"/>
+            </Border>
+
+            <!-- Active Repositories (Linked with Cursor/AI) + Recent PRs & Pushes -->
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="0.95*"/>
+                    <ColumnDefinition Width="12"/>
+                    <ColumnDefinition Width="1.05*"/>
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0" Style="{DynamicResource AppleCardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="ACTIVE REPOSITORIES (LINKED WITH AI &amp; CURSOR)" Style="{DynamicResource TypeCaption}" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                        <StackPanel x:Name="ReposPanel"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="2" Style="{DynamicResource AppleCardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="RECENT PULL REQUESTS &amp; PUSHES" Style="{DynamicResource TypeCaption}" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                        <StackPanel x:Name="RecentFeedPanel"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Bottom GitHub Annual & Streak Summary Strip -->
+            <UniformGrid Columns="4" Margin="0,12,0,0">
+                <Border Style="{DynamicResource AppleCardStyle}" Padding="14,11" Margin="0,0,6,0">
+                    <StackPanel>
+                        <TextBlock Text="YEAR CONTRIBUTIONS" Style="{DynamicResource TypeCaption}" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="KpiYearContribs" Text="0" Style="{DynamicResource TypeKpiValue}" Foreground="{DynamicResource SignalLocal}" Margin="0,3,0,2"/>
+                        <TextBlock Text="Last 52 weeks on GitHub" Style="{DynamicResource TypeCaption}"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{DynamicResource AppleCardStyle}" Padding="14,11" Margin="6,0,6,0">
+                    <StackPanel>
+                        <TextBlock Text="ACTIVE DAYS (YEAR)" Style="{DynamicResource TypeCaption}" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="KpiActiveGhDays" Text="0" Style="{DynamicResource TypeKpiValue}" Foreground="{DynamicResource SignalGitHub}" Margin="0,3,0,2"/>
+                        <TextBlock Text="Days with >= 1 contribution" Style="{DynamicResource TypeCaption}"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{DynamicResource AppleCardStyle}" Padding="14,11" Margin="6,0,6,0">
+                    <StackPanel>
+                        <TextBlock Text="GITHUB STREAK" Style="{DynamicResource TypeCaption}" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="KpiGhStreak" Text="0 days" Style="{DynamicResource TypeKpiValue}" Foreground="{DynamicResource SignalWarning}" Margin="0,3,0,2"/>
+                        <TextBlock x:Name="KpiGhBestStreak" Text="Best: 0 days" Style="{DynamicResource TypeCaption}"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{DynamicResource AppleCardStyle}" Padding="14,11" Margin="6,0,0,0">
+                    <StackPanel>
+                        <TextBlock Text="OPEN PRS" Style="{DynamicResource TypeCaption}" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="KpiOpenPrs" Text="0" Style="{DynamicResource TypeKpiValue}" Foreground="{DynamicResource AccentPrimary}" Margin="0,3,0,2"/>
+                        <TextBlock Text="Currently open pull requests" Style="{DynamicResource TypeCaption}"/>
+                    </StackPanel>
+                </Border>
+            </UniformGrid>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

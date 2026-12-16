@@ -207,7 +207,10 @@ process.stdin.on("end", async () => {
         if (existsSync(convAgents) && Date.now() - statSync(convAgents).mtimeMs <= MAX_AGE_MS) {
           hasLocalAgents = true;
         }
-      } else if (existsSync(LAST_AGENTS_FILE)) {
+      }
+      // Global fallback ONLY when the platform gives no conversation id; otherwise a local agent
+      // started in any other chat (or by a verify run) within 30 min would bypass Stage 1 here.
+      if (!hasLocalAgents && !convRaw && existsSync(LAST_AGENTS_FILE)) {
         if (Date.now() - statSync(LAST_AGENTS_FILE).mtimeMs <= MAX_AGE_MS) {
           hasLocalAgents = true;
         }
@@ -217,7 +220,7 @@ process.stdin.on("end", async () => {
         if (await isOllamaReachable()) {
           const firstCount = Math.max(1, Number(cfg.localAgentsFirst || 4));
           return deny(
-            `Blocked cloud swarm worker: Stage 1 requires spawning the first ${firstCount} sub-agents as real local qwen4 agents via local_agent_start(tasks=[...]) FIRST. Assign them the LONG, TEDIOUS, EASY, token-heavy tasks (boilerplate, docs, tests, repetitive multi-file edits—never 5-second throwaway chores), then use Stage 2 dynamic routing (local qwen4 for tedious work + cloud workers floored at ${cfg.cloudModelFloor || "Gemini 4 Hydrogen (Medium)"} for complex work).`,
+            `Blocked cloud swarm worker: Stage 1 requires spawning the first ${firstCount} sub-agents as real local qwen4 agents via local_agent(action="start", tasks=[...]) (or local_agent_start) FIRST. Assign them the LONG, TEDIOUS, EASY, token-heavy tasks (boilerplate, docs, tests, repetitive multi-file edits—never 5-second throwaway chores), then use Stage 2 dynamic routing (local qwen4 for tedious work + cloud workers floored at ${cfg.cloudModelFloor || "Gemini 4 Hydrogen (Medium)"} for complex work).`,
             String(args.name || args.description || "swarm-add")
           );
         }
@@ -229,7 +232,7 @@ process.stdin.on("end", async () => {
         if (!isInfraRole && briefText && TEDIOUS_LOCAL_RX.test(briefText) && !COMPLEX_CLOUD_RX.test(briefText)) {
           if (await isOllamaReachable()) {
             return deny(
-              "Dynamic routing -> LOCAL qwen4: This task looks like a long/tedious/easy high-token task (docs, boilerplate, tests, formatting, config/schema, repetitive edits). Always route these to local_agent_start(tasks=[...]) or local_aide so cloud workers stay reserved for complex architecture, debugging, and high-judgment tasks.",
+              `Dynamic routing -> LOCAL qwen4: This task looks like a long/tedious/easy high-token task (docs, boilerplate, tests, formatting, config/schema, repetitive edits). Always route these to local_agent(action="start", tasks=[...]) (or local_agent_start) or local_analyze so cloud workers stay reserved for complex architecture, debugging, and high-judgment tasks.`,
               workerName || briefText.slice(0, 60)
             );
           }
