@@ -32,6 +32,7 @@ public static class CursorCsvParser
         int idxTotal = FindCol(col, "Total Tokens");
         int idxCost = FindCol(col, "Cost", "Cost (USD)", "Total Cost");
         int idxKind = FindCol(col, "Kind", "Type");
+        int idxCloudAgent = FindCol(col, "Cloud Agent ID", "CloudAgentId");
 
         if (idxDate < 0 || idxModel < 0) return records;
 
@@ -51,6 +52,11 @@ public static class CursorCsvParser
                 continue;
 
             string rawModel = GetCell(cells, idxModel);
+            string cloudAgentId = GetCell(cells, idxCloudAgent);
+            // Cloud Agent ID marks this Cursor / Grok cloud environment.
+            // Stay on AiTool.Cursor so the existing Cursor card includes these tokens.
+            // Project "Here" separates them from local "Cursor IDE" rows.
+            bool isHere = IsCloudEnvironmentId(cloudAgentId);
             var (family, canonical) = ModelNormalizer.Normalize(rawModel, AiTool.Cursor);
 
             long inWithCache = GetLong(cells, idxInWithCache);
@@ -66,14 +72,16 @@ public static class CursorCsvParser
             decimal? exactCost = TryGetCost(GetCell(cells, idxCost));
             decimal estCost = exactCost ?? PricingTable.EstimateCostUsd(rawModel, family, uncachedInput, cacheRead, output);
 
-            string sourceId = $"cursor-csv:{ts.ToUnixTimeMilliseconds()}:{rawModel}:{uncachedInput}:{cacheRead}:{output}:{rowIndex}";
+            string sourceId = isHere
+                ? $"cursor-cloud:{cloudAgentId}:{ts.ToUnixTimeMilliseconds()}:{rawModel}:{uncachedInput}:{cacheRead}:{output}:{rowIndex}"
+                : $"cursor-csv:{ts.ToUnixTimeMilliseconds()}:{rawModel}:{uncachedInput}:{cacheRead}:{output}:{rowIndex}";
             records.Add(new UsageRecord(
                 TimestampUtc: ts,
                 Tool: AiTool.Cursor,
                 Family: family,
                 RawModelId: rawModel,
                 CanonicalModelName: canonical,
-                ProjectName: "Cursor IDE",
+                ProjectName: isHere ? "Here" : "Cursor IDE",
                 UncachedInputTokens: Math.Max(0, uncachedInput),
                 CacheReadTokens: Math.Max(0, cacheRead),
                 OutputTokens: Math.Max(0, output),
@@ -85,6 +93,16 @@ public static class CursorCsvParser
         }
 
         return records;
+    }
+
+    private static bool IsCloudEnvironmentId(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        string id = raw.Trim();
+        return !id.Equals("-", StringComparison.Ordinal)
+            && !id.Equals("n/a", StringComparison.OrdinalIgnoreCase)
+            && !id.Equals("none", StringComparison.OrdinalIgnoreCase)
+            && !id.Equals("null", StringComparison.OrdinalIgnoreCase);
     }
 
     private static int FindCol(Dictionary<string, int> col, params string[] names)
