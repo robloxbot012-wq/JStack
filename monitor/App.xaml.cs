@@ -3,6 +3,8 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -96,13 +98,13 @@ public partial class App : System.Windows.Application
 
     private async Task RunSelfTestAsync()
     {
+        var stateDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            "local-aide", "state");
         try
         {
-            var stateDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                "local-aide", "state");
             var store = new TelemetryStore(stateDir);
-            using var srv = new LanStatsServer(store, 11439);
+            using var srv = new LanStatsServer(store, 11439, enableBackgroundServices: false);
             srv.Start();
             await Task.Delay(250);
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
@@ -162,8 +164,16 @@ public partial class App : System.Windows.Application
 
             Environment.Exit(0);
         }
-        catch
+        catch (Exception ex)
         {
+            var msg = $"[{DateTimeOffset.UtcNow:o}] LocalAideMonitor --self-test failed:{Environment.NewLine}{ex}{Environment.NewLine}";
+            try { Console.Error.WriteLine(msg); } catch { }
+            try
+            {
+                Directory.CreateDirectory(stateDir);
+                File.WriteAllText(Path.Combine(stateDir, "self-test-error.log"), msg, new UTF8Encoding(false));
+            }
+            catch { }
             Environment.Exit(1);
         }
     }
@@ -224,6 +234,9 @@ public partial class App : System.Windows.Application
         _trayIcon.Text = tip.Length > 63 ? tip[..63] : tip;
     }
 
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool DestroyIcon(IntPtr hIcon);
+
     private static Icon BuildStatusIcon(Color accent)
     {
         using var bmp = new Bitmap(32, 32);
@@ -236,7 +249,16 @@ public partial class App : System.Windows.Application
         g.DrawEllipse(ring, 4, 4, 24, 24);
         using var core = new SolidBrush(accent);
         g.FillEllipse(core, 11, 11, 10, 10);
-        return Icon.FromHandle(bmp.GetHicon());
+        IntPtr hIcon = bmp.GetHicon();
+        try
+        {
+            using var tempIcon = Icon.FromHandle(hIcon);
+            return (Icon)tempIcon.Clone();
+        }
+        finally
+        {
+            DestroyIcon(hIcon);
+        }
     }
 
     public void OpenDashboard()

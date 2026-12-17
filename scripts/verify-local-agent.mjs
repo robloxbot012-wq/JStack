@@ -47,9 +47,10 @@ try {
     assert(cfgAllow.includes(reqPrefix), `Missing allowList entry: ${reqPrefix}`);
   }
 
+  // Plugin mirror parity check is informational only (mcp_config.json points directly to local-aide/scripts)
   const localRoot = join(homedir(), "local-aide");
   const mirrorRoot = join(homedir(), ".gemini", "config", "plugins", "migrated-settings");
-  if (existsSync(mirrorRoot)) {
+  if (existsSync(mirrorRoot) && process.env.LOCAL_AIDE_CHECK_PLUGIN_COPIES === "1") {
     for (const rel of ["scripts/local-agent-runner.mjs", "scripts/local-aide-mcp.mjs", "swarm-config.json"]) {
       const a = join(localRoot, rel);
       const b = join(mirrorRoot, rel);

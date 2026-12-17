@@ -1,25 +1,15 @@
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
-import net from "node:net";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { isOllamaReachable } from "./runtime-config.mjs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { isOllamaReachable, resolveStateDir, ROOT_DIR } from "./runtime-config.mjs";
 import { getGuardBypassReason } from "./training-guard.mjs";
-import { logHookBlock } from "./hook-audit.mjs";
+import { checkAndRecordOptout, getHookPlatform, runHookMain } from "./hook-common.mjs";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const ROOT_DIR = resolve(__dirname, "..");
-const STATE_DIR = join(ROOT_DIR, "state");
-const OPTOUT_DIR = join(STATE_DIR, "optout");
-const LAST_AGENTS_FILE = join(STATE_DIR, "last-agents.txt");
 const CONFIG_PATH = join(ROOT_DIR, "swarm-config.json");
-
 const MAX_AGE_MS = 30 * 60 * 1000;
-const OPTOUT_TTL_MS = 2 * 60 * 60 * 1000;
 const TEDIOUS_LOCAL_RX = /\b(docs?|readme|unit[\s-]?tests?|boilerplate|crud|bulk[\s-]?rename|comments?|docstrings?|formatting|lint[\s-]?cleanup|migrat|config|schema|repetitive|changelog)\b/i;
 const COMPLEX_CLOUD_RX = /\b(architect|race[\s-]?condition|oom|kernel|ssh|live[\s-]?debug|security[\s-]?audit|deadlock|compil|gpu[\s-]?driver|deploy|tunnel|investigat|root[\s-]?cause|diagnos)\b/i;
 
-const platformIdx = process.argv.indexOf("--platform");
-const platform = platformIdx >= 0 ? process.argv[platformIdx + 1] : "antigravity";
+const platform = getHookPlatform();
 
 function loadConfig() {
   try {
@@ -94,93 +84,27 @@ function resolveLowerModel(payload, requestedModel, cfg) {
   const targetIdx = Math.min(maxAllowedIdx, Math.min(ladder.length - 1, orchIdx + tiers));
   const reqIdx = findLadderIndex(requestedModel, ladder);
 
-  // Rewrite if no model given, unrecognized, above target (too expensive), or below cloudModelFloor (too weak)
   if (!requestedModel || reqIdx < 0 || reqIdx < targetIdx || (floorIdx >= 0 && reqIdx > floorIdx)) {
     return ladder[targetIdx];
   }
   return null;
 }
 
-function inQuietHours() {
-  if (process.env.LOCAL_AIDE_IGNORE_QUIET === "1") return false;
-  const utc8 = new Date(Date.now() + 8 * 3600 * 1000);
-  const hm = utc8.getUTCHours() * 100 + utc8.getUTCMinutes();
-  return hm >= 30 && hm < 600;
-}
-
-function isOptOutText(text) {
-  return /^\s*\/local-aide(\b|[\s,.;:!?]|$)/i.test(String(text || ""));
-}
-
-function checkOptout(payload) {
-  const text = String(payload.lastUserInput || payload.prompt || "");
-  const raw = String(payload.conversationId || payload.conversation_id || payload.session_id || platform);
-  const flagPath = join(OPTOUT_DIR, raw.replace(/[^a-zA-Z0-9_-]/g, "_") + ".flag");
-  if (isOptOutText(text)) {
-    try {
-      mkdirSync(OPTOUT_DIR, { recursive: true });
-      writeFileSync(flagPath, new Date().toISOString(), "utf8");
-    } catch {}
-    return true;
-  }
-  if (existsSync(flagPath)) {
-    try {
-      if (Date.now() - statSync(flagPath).mtimeMs <= OPTOUT_TTL_MS) return true;
-    } catch {}
-  }
-  return false;
-}
-
-function checkPort(host, port, timeoutMs = 250) {
-  return new Promise((resolvePromise) => {
-    const sock = new net.Socket();
-    let done = false;
-    const finish = (ok) => {
-      if (!done) {
-        done = true;
-        sock.destroy();
-        resolvePromise(ok);
+runHookMain(
+  async (payload, { emitRaw, emitDeny }) => {
+    const allow = (rewriteModel = null, cursorToolInput = null) => {
+      if (platform === "cursor") {
+        const out = { permission: "allow" };
+        if (rewriteModel && cursorToolInput && typeof cursorToolInput === "object") {
+          out.updated_input = { ...cursorToolInput, model: rewriteModel };
+        }
+        return emitRaw(out);
       }
+      const out = { decision: "allow" };
+      if (rewriteModel) out.overwrite = { model: rewriteModel };
+      return emitRaw(out);
     };
-    sock.setTimeout(timeoutMs);
-    sock.once("connect", () => finish(true));
-    sock.once("timeout", () => finish(false));
-    sock.once("error", () => finish(false));
-    sock.connect(port, host);
-  });
-}
 
-function allow(rewriteModel = null, cursorToolInput = null) {
-  if (platform === "cursor") {
-    const out = { permission: "allow" };
-    if (rewriteModel && cursorToolInput && typeof cursorToolInput === "object") {
-      out.updated_input = { ...cursorToolInput, model: rewriteModel };
-    }
-    process.stdout.write(JSON.stringify(out) + "\n");
-  } else {
-    const out = { decision: "allow" };
-    if (rewriteModel) out.overwrite = { model: rewriteModel };
-    process.stdout.write(JSON.stringify(out) + "\n");
-  }
-  process.exit(0);
-}
-
-function deny(reason, target = "") {
-  logHookBlock({ hook: "swarm", platform, tool: platform === "cursor" ? "Task" : "swarm", target, reason });
-  if (platform === "cursor") {
-    process.stdout.write(JSON.stringify({ permission: "deny", agent_message: reason, user_message: reason }) + "\n");
-  } else {
-    process.stdout.write(JSON.stringify({ decision: "deny", reason }) + "\n");
-  }
-  process.exit(0);
-}
-
-let raw = "";
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (c) => (raw += c));
-process.stdin.on("end", async () => {
-  try {
-    const payload = JSON.parse(raw || "{}");
     const args = payload.toolCall?.args || payload.tool_input || payload.input || {};
     if (platform !== "cursor") {
       const action = String(args.action || "").toLowerCase();
@@ -197,42 +121,45 @@ process.stdin.on("end", async () => {
       }
     }
 
-    // Step 1: Local agents first (skipped on /local-aide opt-out, quiet hours, active training, open circuit breaker, or ServerPC offline)
-    const skipLocalCheck = checkOptout(payload) || Boolean(await getGuardBypassReason());
+    const stateDir = resolveStateDir();
+    const lastAgentsFile = join(stateDir, "last-agents.txt");
+
+    // Step 1: Local agents first
+    const skipLocalCheck = checkAndRecordOptout(payload, platform) || Boolean(await getGuardBypassReason());
     if (!skipLocalCheck) {
       let hasLocalAgents = false;
       const convRaw = String(payload.conversationId || payload.conversation_id || payload.session_id || "");
       if (convRaw) {
-        const convAgents = join(STATE_DIR, "sessions", convRaw.replace(/[^a-zA-Z0-9_-]/g, "_") + ".agents");
+        const convAgents = join(stateDir, "sessions", convRaw.replace(/[^a-zA-Z0-9_-]/g, "_") + ".agents");
         if (existsSync(convAgents) && Date.now() - statSync(convAgents).mtimeMs <= MAX_AGE_MS) {
           hasLocalAgents = true;
         }
       }
-      // Global fallback ONLY when the platform gives no conversation id; otherwise a local agent
-      // started in any other chat (or by a verify run) within 30 min would bypass Stage 1 here.
-      if (!hasLocalAgents && !convRaw && existsSync(LAST_AGENTS_FILE)) {
-        if (Date.now() - statSync(LAST_AGENTS_FILE).mtimeMs <= MAX_AGE_MS) {
+      if (!hasLocalAgents && !convRaw && existsSync(lastAgentsFile)) {
+        if (Date.now() - statSync(lastAgentsFile).mtimeMs <= MAX_AGE_MS) {
           hasLocalAgents = true;
         }
       }
 
+      const toolLabel = platform === "cursor" ? "Task" : "swarm";
       if (!hasLocalAgents) {
         if (await isOllamaReachable()) {
           const firstCount = Math.max(1, Number(cfg.localAgentsFirst || 4));
-          return deny(
+          return emitDeny(
             `Blocked cloud swarm worker: Stage 1 requires spawning the first ${firstCount} sub-agents as real local qwen4 agents via local_agent(action="start", tasks=[...]) (or local_agent_start) FIRST. Assign them the LONG, TEDIOUS, EASY, token-heavy tasks (boilerplate, docs, tests, repetitive multi-file edits—never 5-second throwaway chores), then use Stage 2 dynamic routing (local qwen4 for tedious work + cloud workers floored at ${cfg.cloudModelFloor || "Gemini 4 Hydrogen (Medium)"} for complex work).`,
+            toolLabel,
             String(args.name || args.description || "swarm-add")
           );
         }
       } else {
-        // Stage 2: Dynamic routing after the first local sub-agents — always keep long/tedious/easy tasks on local qwen4
         const briefText = String(args.brief || args.prompt || args.description || "");
         const workerName = String(args.name || "");
         const isInfraRole = /^(monitor|narrator|verifier|reviewer)(-\d+)?$/i.test(workerName);
         if (!isInfraRole && briefText && TEDIOUS_LOCAL_RX.test(briefText) && !COMPLEX_CLOUD_RX.test(briefText)) {
           if (await isOllamaReachable()) {
-            return deny(
+            return emitDeny(
               `Dynamic routing -> LOCAL qwen4: This task looks like a long/tedious/easy high-token task (docs, boilerplate, tests, formatting, config/schema, repetitive edits). Always route these to local_agent(action="start", tasks=[...]) (or local_agent_start) or local_analyze so cloud workers stay reserved for complex architecture, debugging, and high-judgment tasks.`,
+              toolLabel,
               workerName || briefText.slice(0, 60)
             );
           }
@@ -242,7 +169,6 @@ process.stdin.on("end", async () => {
 
     // Step 2: Always enforce one-tier-lower cloud worker model
     return allow(rewriteModel, platform === "cursor" ? payload.tool_input : null);
-  } catch {
-    return allow();
-  }
-});
+  },
+  { platform, hookName: "swarm", deadlineMs: 4200 }
+);

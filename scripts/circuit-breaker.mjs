@@ -1,12 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { STATE_DIR } from "./runtime-config.mjs";
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+import { isTestIsolated, resolveStateDir, writeFileAtomic } from "./runtime-config.mjs";
 
 const FAILURE_WINDOW_MS = 3 * 60 * 1000;
 const DEFAULT_COOLDOWN_MS = 120 * 1000;
 
 function circuitFilePath() {
-  return process.env.LOCAL_AIDE_CIRCUIT_FILE || join(STATE_DIR, "circuit-breaker.json");
+  return process.env.LOCAL_AIDE_CIRCUIT_FILE || join(resolveStateDir(), "circuit-breaker.json");
 }
 
 function cooldownMsDefault() {
@@ -33,8 +33,7 @@ export function readCircuitState() {
 function writeCircuitState(st) {
   try {
     const p = circuitFilePath();
-    mkdirSync(dirname(p), { recursive: true });
-    writeFileSync(p, JSON.stringify({ ...st, updatedUtc: new Date().toISOString() }, null, 2), "utf8");
+    writeFileAtomic(p, JSON.stringify({ ...st, updatedUtc: new Date().toISOString() }, null, 2));
   } catch {}
 }
 
@@ -54,7 +53,7 @@ export function getCircuitBreakerReason() {
 // Test runs (LOCAL_AIDE_TEST=1) must never touch the production breaker file;
 // tests that exercise the breaker set LOCAL_AIDE_CIRCUIT_FILE to a temp path.
 function isIsolatedTestRun() {
-  return process.env.LOCAL_AIDE_TEST === "1" && !process.env.LOCAL_AIDE_CIRCUIT_FILE;
+  return isTestIsolated(process.env.LOCAL_AIDE_CIRCUIT_FILE);
 }
 
 export function recordLocalSuccess() {

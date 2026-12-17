@@ -22,7 +22,8 @@ public sealed class StatsPoller : IDisposable
     private readonly CancellationTokenSource _cts = new();
     private LanStatsServer? _hostServer;
     private DateTime _lastLossSyncUtc = DateTime.MinValue;
-    private readonly string[] _remoteHosts = { "192.168.137.1", "192.168.1.29", "100.68.207.44" };
+    private static readonly string[] DefaultRemoteHosts = { "192.168.137.1", "192.168.1.29" };
+    private volatile string[] _remoteHosts = DefaultRemoteHosts;
     private static readonly string PrefsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         "local-aide", "state", "monitor-prefs.json");
@@ -62,7 +63,9 @@ public sealed class StatsPoller : IDisposable
         if (_hostServer != null)
             return _hostServer.LossHistory.GetSnapshot();
 
-        foreach (var host in _remoteHosts)
+        RefreshRemoteConfigIfNeeded();
+        var hosts = _remoteHosts;
+        foreach (var host in hosts)
         {
             try
             {
@@ -72,7 +75,29 @@ public sealed class StatsPoller : IDisposable
                 {
                     _lossHistory.MergeFromRemote(remote);
                     _lastLossSyncUtc = DateTime.UtcNow;
-                    break;
+                    return _lossHistory.GetSnapshot();
+                }
+            }
+            catch { }
+        }
+
+        if (!string.IsNullOrWhiteSpace(_remoteGatewayUrl))
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, $"{_remoteGatewayUrl}/train/loss-history");
+                if (!string.IsNullOrWhiteSpace(_remoteGatewayToken))
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _remoteGatewayToken);
+                using var resp = await _syncHttp.SendAsync(req);
+                if (resp.IsSuccessStatusCode)
+                {
+                    var json = await resp.Content.ReadAsStringAsync();
+                    var remote = JsonSerializer.Deserialize<SavedLossHistory>(json);
+                    if (remote != null)
+                    {
+                        _lossHistory.MergeFromRemote(remote);
+                        _lastLossSyncUtc = DateTime.UtcNow;
+                    }
                 }
             }
             catch { }
@@ -112,6 +137,27 @@ public sealed class StatsPoller : IDisposable
         return new HttpClient(handler, disposeHandler: true) { Timeout = timeout };
     }
 
+    internal static string[] ParseConfiguredHosts(JsonElement root)
+    {
+        if (root.ValueKind == JsonValueKind.Object &&
+            root.TryGetProperty("hosts", out var hostsProp) &&
+            hostsProp.ValueKind == JsonValueKind.Array)
+        {
+            var list = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in hostsProp.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String) continue;
+                var h = (item.GetString() ?? "").Trim();
+                if (!string.IsNullOrWhiteSpace(h) && seen.Add(h))
+                    list.Add(h);
+            }
+            if (list.Count > 0)
+                return list.ToArray();
+        }
+        return DefaultRemoteHosts;
+    }
+
     private void RefreshRemoteConfigIfNeeded()
     {
         if ((DateTime.UtcNow - _lastConfigLoadUtc).TotalSeconds < 30) return;
@@ -120,14 +166,17 @@ public sealed class StatsPoller : IDisposable
         {
             string? url = Environment.GetEnvironmentVariable("LOCAL_AIDE_URL");
             string? tok = Environment.GetEnvironmentVariable("LOCAL_AIDE_TOKEN");
-            if ((string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(tok)) && File.Exists(_configPath))
+            string[] hosts = DefaultRemoteHosts;
+            if (File.Exists(_configPath))
             {
                 using var doc = JsonDocument.Parse(File.ReadAllText(_configPath, Encoding.UTF8));
+                hosts = ParseConfiguredHosts(doc.RootElement);
                 if (string.IsNullOrWhiteSpace(url) && doc.RootElement.TryGetProperty("remoteUrl", out var u) && u.ValueKind == JsonValueKind.String)
                     url = u.GetString();
                 if (string.IsNullOrWhiteSpace(tok) && doc.RootElement.TryGetProperty("remoteToken", out var t) && t.ValueKind == JsonValueKind.String)
                     tok = t.GetString();
             }
+            _remoteHosts = hosts;
             _remoteGatewayUrl = string.IsNullOrWhiteSpace(url) ? null : url.Trim().TrimEnd('/');
             _remoteGatewayToken = string.IsNullOrWhiteSpace(tok) ? null : tok.Trim();
         }
@@ -314,7 +363,9 @@ public sealed class StatsPoller : IDisposable
 
     private async Task<StatsSnapshot> FetchFromServerPcOrFallbackAsync()
     {
-        foreach (var host in _remoteHosts)
+        RefreshRemoteConfigIfNeeded();
+        var hosts = _remoteHosts;
+        foreach (var host in hosts)
         {
             try
             {
@@ -334,7 +385,6 @@ public sealed class StatsPoller : IDisposable
         }
 
         // Optional HTTPS cloud gateway fallback (when off-LAN)
-        RefreshRemoteConfigIfNeeded();
         if (!string.IsNullOrWhiteSpace(_remoteGatewayUrl))
         {
             try
@@ -368,9 +418,9 @@ public sealed class StatsPoller : IDisposable
 
         // Fallback: ServerPC monitor isn't reachable — poll Ollama /api/ps directly + show local telemetry
         bool ollamaUp = false;
-        string activeHost = "192.168.137.1";
+        string activeHost = hosts.Length > 0 ? hosts[0] : "192.168.137.1";
         var models = new List<OllamaModelInfo>();
-        foreach (var host in _remoteHosts)
+        foreach (var host in hosts)
         {
             try
             {

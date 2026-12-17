@@ -8,7 +8,7 @@ Ollama 0.40.22 Compatibility Note:
   Ollama 0.40.22 rejects Modelfile ADAPTER with:
     "Error: LoRA adapters are no longer supported"
   Therefore, export_adapter.py supports:
-    - merge (default): merges adapter.gguf deltas (alpha/r) into Qwen4 shard 1
+    - merge (default): merges adapter.gguf deltas (alpha/sqrt(r), rsLoRA) into Qwen4 shard 1
       (where all target weights are native Q8_0), writes merged-00001-of-00002.gguf,
       reuses shard 2 (per_layer_token_embd.weight, 11.5 GB) verbatim in Modelfile,
       and runs `ollama create <candidate_tag> -f Modelfile`.
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -40,8 +41,13 @@ except ImportError:
     except ImportError:
         status_writer = None
 
-DEFAULT_CONFIG_PATH = Path(r"A:\qwen4-lora\config.json")
-STATUS_FILE = Path(r"A:\qwen4-lora\state\training-status.json")
+def _training_dir() -> Path:
+    return Path(os.environ.get("LOCAL_AIDE_TRAINING_DIR") or r"A:\qwen4-lora")
+
+
+TRAINING_DIR = _training_dir()
+DEFAULT_CONFIG_PATH = TRAINING_DIR / "config.json"
+STATUS_FILE = TRAINING_DIR / "state" / "training-status.json"
 
 # Exact HF module suffix -> qwen4exp GGUF tensor suffix mapping.
 # Every qwen4exp target below is Q8_0 in Qwen4-35B-A3B-DMix-IQ4_XS-00001-of-00002.gguf.
@@ -509,7 +515,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="Convert PEFT LoRA adapter to GGUF and create Ollama candidate tag."
     )
-    p.add_argument("--config", default=str(DEFAULT_CONFIG_PATH), help="Path to config.json")
+    p.add_argument("--config", default=str(_training_dir() / "config.json"), help="Path to config.json")
     p.add_argument("--version", default=None, help="Adapter version to export (default: latest)")
     p.add_argument(
         "--mode",
@@ -522,10 +528,10 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def main() -> int:
-    args = build_parser().parse_args()
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     cfg = load_config(Path(args.config))
-    adapters_dir = Path(cfg.get("adapters_dir", r"A:\qwen4-lora\adapters"))
+    adapters_dir = Path(cfg.get("adapters_dir", str(_training_dir() / "adapters")))
     version = resolve_version(adapters_dir, args.version)
     mode = args.mode or str(cfg.get("export_mode", "merge"))
 
@@ -548,7 +554,7 @@ def main() -> int:
         raise SystemExit(f"Refusing to overwrite live Ollama tag {live_tag}")
 
     pairs, lora_alpha, lora_r = convert_peft_to_gguf(peft_dir, adapter_gguf, arch)
-    scale = lora_alpha / max(lora_r, 1)
+    scale = lora_alpha / math.sqrt(max(lora_r, 1))
 
     if args.skip_ollama:
         log(f"--skip-ollama set; stopping after writing {adapter_gguf} ({pairs} pairs)")
@@ -579,14 +585,17 @@ def main() -> int:
     # Preserve exact split-GGUF filename prefix (e.g. Qwen4-35B-A3B-DMix-IQ4_XS-00001-of-00002.gguf)
     # so Ollama matches shard 1 with shard 2 in the Modelfile.
     merged_shard1 = version_dir / shards[0].name
-    merge_lora_into_gguf(shards[0], adapter_gguf, merged_shard1, scale=scale)
-    create_ollama_via_merge(
-        merged_shard1=merged_shard1,
-        extra_shards=shards[1:],
-        candidate_tag=candidate_tag,
-        modelfile_path=version_dir / "Modelfile",
-        params=params,
-    )
+    try:
+        merge_lora_into_gguf(shards[0], adapter_gguf, merged_shard1, scale=scale)
+        create_ollama_via_merge(
+            merged_shard1=merged_shard1,
+            extra_shards=shards[1:],
+            candidate_tag=candidate_tag,
+            modelfile_path=version_dir / "Modelfile",
+            params=params,
+        )
+    finally:
+        merged_shard1.unlink(missing_ok=True)
     return 0
 
 

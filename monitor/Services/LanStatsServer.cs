@@ -7,6 +7,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -18,11 +19,22 @@ namespace LocalAideMonitor.Services;
 
 public sealed class LanStatsServer : IDisposable
 {
+    public const int DefaultPort = 11435;
+    internal const int MaxRequestBytes = 512 * 1024;
+    internal const int MaxSampleBodyBytes = 64 * 1024;
+    private const string DefaultPrewarmModel = "qwen4-35b-a3b:iq4xs";
+
     private readonly TelemetryStore _store;
     private readonly int _port;
+    private readonly bool _enableBackgroundServices;
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(2) };
     private readonly CancellationTokenSource _cts = new();
     private TcpListener? _listener;
+    private readonly object _sampleWriteLock = new();
+
+    internal string? SampleInboxPathOverride { get; set; }
+    internal bool BackgroundServicesEnabled => _enableBackgroundServices;
+    internal int BoundPort => (_listener?.LocalEndpoint as IPEndPoint)?.Port ?? _port;
 
     private GpuInfo _latestGpu = new();
     private List<OllamaModelInfo> _latestModels = new();
@@ -47,10 +59,11 @@ public sealed class LanStatsServer : IDisposable
         NumberHandling = JsonNumberHandling.AllowReadingFromString
     };
 
-    public LanStatsServer(TelemetryStore store, int port = 11435)
+    public LanStatsServer(TelemetryStore store, int port = DefaultPort, bool enableBackgroundServices = true)
     {
         _store = store;
         _port = port;
+        _enableBackgroundServices = enableBackgroundServices;
     }
 
     public bool IsRunning => _listener != null;
@@ -67,8 +80,11 @@ public sealed class LanStatsServer : IDisposable
         {
             _listener = null;
         }
-        _ = Task.Run(() => HardwarePollLoopAsync(_cts.Token));
-        _ = Task.Run(() => AutoResumeContinuousIfArmedAsync(_cts.Token));
+        if (_enableBackgroundServices)
+        {
+            _ = Task.Run(() => HardwarePollLoopAsync(_cts.Token));
+            _ = Task.Run(() => AutoResumeContinuousIfArmedAsync(_cts.Token));
+        }
     }
 
     private static bool ReadContinuousModeEnabled()
@@ -405,6 +421,37 @@ public sealed class LanStatsServer : IDisposable
         s.BaseTestingLoss = GetDbl("baseTestingLoss");
         s.BestTestingLoss = GetDbl("bestTestingLoss");
         s.LiveTestingLoss = GetDbl("liveTestingLoss");
+        s.FreshTestingLoss = GetDbl("freshTestingLoss");
+        s.MicroTestingLoss = GetDbl("microTestingLoss");
+        s.TestingLossCi95 = GetDbl("testingLossCi95");
+        s.TestingLossPairedSe = GetDbl("testingLossPairedSe");
+        s.TestingLossPairedZ = GetDbl("testingLossPairedZ");
+        s.AnchorFreshDrift = GetDbl("anchorFreshDrift");
+        s.AnchorFreshDriftEma = GetDbl("anchorFreshDriftEma");
+        s.AuditTestingLoss = GetDbl("auditTestingLoss");
+        s.LiveAuditTestingLoss = GetDbl("liveAuditTestingLoss");
+        s.AuditPairedSe = GetDbl("auditPairedSe");
+        s.AuditPairedZ = GetDbl("auditPairedZ");
+        s.EvalSchemaVersion = GetInt("evalSchemaVersion") ?? 1;
+        if (TryProp("testingLossCategories", out var catEl) && catEl.ValueKind == JsonValueKind.Object)
+        {
+            var catMap = new Dictionary<string, TestingLossCategoryModel>(StringComparer.OrdinalIgnoreCase);
+            foreach (var prop in catEl.EnumerateObject())
+            {
+                if (prop.Value.ValueKind != JsonValueKind.Object) continue;
+                try
+                {
+                    var cm = JsonSerializer.Deserialize<TestingLossCategoryModel>(prop.Value.GetRawText());
+                    if (cm != null)
+                    {
+                        if (string.IsNullOrWhiteSpace(cm.Category)) cm.Category = prop.Name;
+                        catMap[prop.Name] = cm;
+                    }
+                }
+                catch { }
+            }
+            s.TestingLossCategories = catMap;
+        }
         s.TestingLossHistory = GetDblList("testingLossHistory");
         s.TestingLossStepIndices = GetIntList("testingLossStepIndices");
         s.TestRows = GetInt("testRows") ?? 0;
@@ -462,6 +509,7 @@ public sealed class LanStatsServer : IDisposable
         status.EvalLossHistory ??= new List<double>();
         status.TestingLossHistory ??= new List<double>();
         status.TestingLossStepIndices ??= new List<int>();
+        status.TestingLossCategories ??= new Dictionary<string, TestingLossCategoryModel>();
         status.LogTail ??= new List<string>();
         status.FitTimeline ??= new List<FitTimelinePointModel>();
         if (status.Fit != null)
@@ -615,13 +663,27 @@ public sealed class LanStatsServer : IDisposable
                         double? ltl = mr.TryGetProperty("liveTestingLoss", out var p2) && p2.TryGetDouble(out var v2) ? v2 : current.LiveTestingLoss;
                         int pc = mr.TryGetProperty("promotedCount", out var p3) && p3.TryGetInt32(out var v3) ? v3 : current.PromotedCount;
                         double dfg = mr.TryGetProperty("diskFreedGb", out var p4) && p4.TryGetDouble(out var v4) ? v4 : current.DiskFreedGb;
+                        int esv = mr.TryGetProperty("evalSchemaVersion", out var p5) && p5.TryGetInt32(out var v5) ? v5 : current.EvalSchemaVersion;
+                        double? latl = mr.TryGetProperty("liveAuditTestingLoss", out var p6) && p6.TryGetDouble(out var v6) ? v6 : current.LiveAuditTestingLoss;
+                        object? lTaskLosses = mr.TryGetProperty("liveTaskLosses", out var p7) && p7.ValueKind == JsonValueKind.Object
+                            ? JsonSerializer.Deserialize<Dictionary<string, double>>(p7.GetRawText())
+                            : null;
+                        object? lAuditTaskLosses = mr.TryGetProperty("liveAuditTaskLosses", out var p8) && p8.ValueKind == JsonValueKind.Object
+                            ? JsonSerializer.Deserialize<Dictionary<string, double>>(p8.GetRawText())
+                            : null;
                         var resetObj = new Dictionary<string, object?>
                         {
                             ["round"] = 0,
                             ["globalStep"] = 0,
+                            ["evalSchemaVersion"] = esv,
                             ["baseTestingLoss"] = btl,
                             ["liveTestingLoss"] = ltl,
                             ["bestTestingLoss"] = ltl,
+                            ["liveTaskLosses"] = lTaskLosses ?? new Dictionary<string, double>(),
+                            ["bestTaskLosses"] = lTaskLosses ?? new Dictionary<string, double>(),
+                            ["liveAuditTestingLoss"] = latl,
+                            ["auditTestingLoss"] = latl,
+                            ["liveAuditTaskLosses"] = lAuditTaskLosses ?? new Dictionary<string, double>(),
                             ["improvedSincePromote"] = 0,
                             ["worseStreak"] = 0,
                             ["lossHistory"] = Array.Empty<double>(),
@@ -690,6 +752,19 @@ public sealed class LanStatsServer : IDisposable
                     BaseTestingLoss = current.BaseTestingLoss,
                     BestTestingLoss = current.LiveTestingLoss ?? current.BestTestingLoss,
                     LiveTestingLoss = current.LiveTestingLoss,
+                    FreshTestingLoss = current.FreshTestingLoss,
+                    MicroTestingLoss = current.MicroTestingLoss,
+                    TestingLossCi95 = current.TestingLossCi95,
+                    TestingLossPairedSe = current.TestingLossPairedSe,
+                    TestingLossPairedZ = current.TestingLossPairedZ,
+                    AnchorFreshDrift = current.AnchorFreshDrift,
+                    AnchorFreshDriftEma = current.AnchorFreshDriftEma,
+                    TestingLossCategories = current.TestingLossCategories ?? new Dictionary<string, TestingLossCategoryModel>(),
+                    AuditTestingLoss = current.AuditTestingLoss ?? current.LiveAuditTestingLoss,
+                    LiveAuditTestingLoss = current.LiveAuditTestingLoss,
+                    AuditPairedSe = current.AuditPairedSe,
+                    AuditPairedZ = current.AuditPairedZ,
+                    EvalSchemaVersion = current.EvalSchemaVersion,
                     TestingLossHistory = new List<double>(),
                     TestingLossStepIndices = new List<int>(),
                     TestRows = current.TestRows,
@@ -862,7 +937,8 @@ public sealed class LanStatsServer : IDisposable
             };
             WriteTrainingStatusFile(updated);
 
-            _ = Task.Run(RecoverOllamaAfterStopAsync);
+            if (_enableBackgroundServices)
+                _ = Task.Run(() => RecoverOllamaAfterStopAsync(_cts.Token));
 
             return ("200 OK", JsonSerializer.Serialize(new { ok = true, stoppedPid = pid, state = "stopped" }));
         }
@@ -875,30 +951,83 @@ public sealed class LanStatsServer : IDisposable
     private DateTime _lastPrewarmAttemptUtc = DateTime.MinValue;
     private readonly HttpClient _prewarmHttp = new() { Timeout = TimeSpan.FromSeconds(90) };
 
+    internal static string ResolvePrewarmModelName(string? configPath = null)
+    {
+        try
+        {
+            var path = configPath ?? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                "local-aide", "config.json");
+            if (File.Exists(path))
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(path, Encoding.UTF8));
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("model", out var m) &&
+                    m.ValueKind == JsonValueKind.String)
+                {
+                    var val = (m.GetString() ?? "").Trim();
+                    if (!string.IsNullOrWhiteSpace(val)) return val;
+                }
+            }
+        }
+        catch { }
+        return DefaultPrewarmModel;
+    }
+
     private bool IsTrainingOrQuietLocked()
     {
         if (TelemetryStore.IsQuietHours()) return true;
+        if (ReadContinuousModeEnabled()) return true;
         try
         {
-            var ts = ReadTrainingStatus();
-            var st = (ts.State ?? "idle").Trim().ToLowerInvariant();
-            if (ts.ContinuousEnabled || st == "running" || st == "evaluating") return true;
+            if (_launchedTrainPid > 0 && IsProcessAlive(_launchedTrainPid)) return true;
+            if (!File.Exists(TrainingStatusPath)) return false;
+            using var fs = new FileStream(TrainingStatusPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var doc = JsonDocument.Parse(fs);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            string state = "";
+            int pid = 0;
+            foreach (var prop in root.EnumerateObject())
+            {
+                if (prop.Name.Equals("state", StringComparison.OrdinalIgnoreCase) && prop.Value.ValueKind == JsonValueKind.String)
+                {
+                    state = (prop.Value.GetString() ?? "").Trim();
+                }
+                else if (prop.Name.Equals("pid", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.Number && prop.Value.TryGetInt32(out var iv))
+                        pid = iv;
+                    else if (prop.Value.ValueKind == JsonValueKind.String && int.TryParse(prop.Value.GetString(), out var sv))
+                        pid = sv;
+                }
+            }
+            if (state.Equals("running", StringComparison.OrdinalIgnoreCase) ||
+                state.Equals("evaluating", StringComparison.OrdinalIgnoreCase))
+            {
+                return pid <= 0 || IsProcessAlive(pid);
+            }
         }
         catch { }
         return false;
     }
 
-    private async Task PrewarmQwen4Async()
+    private async Task PrewarmQwen4Async(CancellationToken ct)
     {
-        if (IsTrainingOrQuietLocked()) return;
+        if (ct.IsCancellationRequested || IsTrainingOrQuietLocked()) return;
         if ((DateTime.UtcNow - _lastPrewarmAttemptUtc).TotalSeconds < 90) return;
         if (Interlocked.CompareExchange(ref _prewarmInFlight, 1, 0) != 0) return;
         _lastPrewarmAttemptUtc = DateTime.UtcNow;
         try
         {
-            const string bodyJson = "{\"model\":\"qwen4-35b-a3b:iq4xs\",\"prompt\":\"\",\"keep_alive\":\"60m\"}";
+            var bodyJson = JsonSerializer.Serialize(new
+            {
+                model = ResolvePrewarmModelName(),
+                prompt = "",
+                keep_alive = "60m"
+            });
             using var content = new StringContent(bodyJson, Encoding.UTF8, "application/json");
-            using var resp = await _prewarmHttp.PostAsync("http://127.0.0.1:11434/api/generate", content);
+            using var resp = await _prewarmHttp.PostAsync("http://127.0.0.1:11434/api/generate", content, ct);
         }
         catch { }
         finally
@@ -907,9 +1036,9 @@ public sealed class LanStatsServer : IDisposable
         }
     }
 
-    private async Task RecoverOllamaAfterStopAsync()
+    private async Task RecoverOllamaAfterStopAsync(CancellationToken ct)
     {
-        if (IsTrainingOrQuietLocked()) return;
+        if (ct.IsCancellationRequested || IsTrainingOrQuietLocked()) return;
         if (Interlocked.CompareExchange(ref _ollamaRecoveryInFlight, 1, 0) != 0) return;
         _lastRecoveryAttemptUtc = DateTime.UtcNow;
         try
@@ -917,12 +1046,12 @@ public sealed class LanStatsServer : IDisposable
             bool alreadyUp = false;
             try
             {
-                using var resp = await _http.GetAsync("http://127.0.0.1:11434/api/tags");
+                using var resp = await _http.GetAsync("http://127.0.0.1:11434/api/tags", ct);
                 alreadyUp = resp.IsSuccessStatusCode;
             }
             catch { }
 
-            if (!alreadyUp)
+            if (!alreadyUp && !ct.IsCancellationRequested)
             {
                 var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 var ollamaCliExe = Path.Combine(localAppData, "Programs", "Ollama", "ollama.exe");
@@ -951,18 +1080,18 @@ public sealed class LanStatsServer : IDisposable
                 }
                 catch { }
 
-                for (int i = 0; i < 10; i++)
+                for (int i = 0; i < 10 && !ct.IsCancellationRequested; i++)
                 {
-                    await Task.Delay(1000);
+                    await Task.Delay(1000, ct);
                     try
                     {
-                        using var verifyResp = await _http.GetAsync("http://127.0.0.1:11434/api/tags");
+                        using var verifyResp = await _http.GetAsync("http://127.0.0.1:11434/api/tags", ct);
                         if (verifyResp.IsSuccessStatusCode) { alreadyUp = true; break; }
                     }
                     catch { }
                 }
 
-                if (!alreadyUp && File.Exists(ollamaAppExe))
+                if (!alreadyUp && !ct.IsCancellationRequested && File.Exists(ollamaAppExe))
                 {
                     try
                     {
@@ -972,12 +1101,12 @@ public sealed class LanStatsServer : IDisposable
                             WorkingDirectory = Path.GetDirectoryName(ollamaAppExe) ?? "",
                             UseShellExecute = true
                         })?.Dispose();
-                        for (int i = 0; i < 8; i++)
+                        for (int i = 0; i < 8 && !ct.IsCancellationRequested; i++)
                         {
-                            await Task.Delay(1000);
+                            await Task.Delay(1000, ct);
                             try
                             {
-                                using var verifyResp = await _http.GetAsync("http://127.0.0.1:11434/api/tags");
+                                using var verifyResp = await _http.GetAsync("http://127.0.0.1:11434/api/tags", ct);
                                 if (verifyResp.IsSuccessStatusCode) { alreadyUp = true; break; }
                             }
                             catch { }
@@ -987,9 +1116,9 @@ public sealed class LanStatsServer : IDisposable
                 }
             }
 
-            if (alreadyUp && !IsTrainingOrQuietLocked())
+            if (alreadyUp && !ct.IsCancellationRequested && !IsTrainingOrQuietLocked())
             {
-                _ = Task.Run(PrewarmQwen4Async);
+                _ = Task.Run(() => PrewarmQwen4Async(ct), ct);
             }
         }
         catch { }
@@ -1008,7 +1137,7 @@ public sealed class LanStatsServer : IDisposable
         {
             try
             {
-                await RefreshHardwareOnceAsync();
+                await RefreshHardwareOnceAsync(ct);
                 _store.SampleTick(_latestGpu);
 
                 if (!IsTrainingOrQuietLocked())
@@ -1019,7 +1148,7 @@ public sealed class LanStatsServer : IDisposable
                         if (_ollamaOfflineStreak >= 10 && (DateTime.UtcNow - _lastRecoveryAttemptUtc).TotalSeconds >= 30)
                         {
                             _ollamaOfflineStreak = 0;
-                            _ = Task.Run(RecoverOllamaAfterStopAsync);
+                            _ = Task.Run(() => RecoverOllamaAfterStopAsync(ct), ct);
                         }
                     }
                     else
@@ -1028,7 +1157,7 @@ public sealed class LanStatsServer : IDisposable
                         if (_latestModels.Count == 0 && _latestGpu.Available && _latestGpu.VramTotalMb >= 20000 &&
                             (DateTime.UtcNow - _lastPrewarmAttemptUtc).TotalSeconds >= 90)
                         {
-                            _ = Task.Run(PrewarmQwen4Async);
+                            _ = Task.Run(() => PrewarmQwen4Async(ct), ct);
                         }
                     }
                 }
@@ -1042,11 +1171,13 @@ public sealed class LanStatsServer : IDisposable
         }
     }
 
-    public async Task RefreshHardwareOnceAsync()
+    public Task RefreshHardwareOnceAsync() => RefreshHardwareOnceAsync(CancellationToken.None);
+
+    public async Task RefreshHardwareOnceAsync(CancellationToken ct)
     {
         try
         {
-            var resp = await _http.GetStringAsync("http://127.0.0.1:11434/api/ps");
+            var resp = await _http.GetStringAsync("http://127.0.0.1:11434/api/ps", ct);
             _ollamaOnline = true;
             _latestModels = ParseOllamaPs(resp);
         }
@@ -1105,12 +1236,15 @@ public sealed class LanStatsServer : IDisposable
             };
             using var proc = Process.Start(psi);
             if (proc == null) return new GpuInfo();
-            var output = proc.StandardOutput.ReadToEnd();
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
             if (!proc.WaitForExit(2500))
             {
-                try { proc.Kill(); } catch { }
+                try { proc.Kill(entireProcessTree: true); } catch { try { proc.Kill(); } catch { } }
                 return new GpuInfo();
             }
+            var output = stdoutTask.Wait(500) ? stdoutTask.Result : "";
+            try { stderrTask.Wait(200); } catch { }
             var line = output
                 .Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)
                 .FirstOrDefault()?.Trim();
@@ -1146,26 +1280,170 @@ public sealed class LanStatsServer : IDisposable
         }
     }
 
+    internal enum HttpReadOutcome
+    {
+        Ok,
+        Empty,
+        PayloadTooLarge,
+        TimedOut
+    }
+
+    internal sealed record HttpReadResult(
+        HttpReadOutcome Outcome,
+        string Method,
+        string Path,
+        Dictionary<string, string> Headers,
+        string Body);
+
+    internal static bool IsLoopbackIp(IPAddress? ip)
+    {
+        if (ip == null) return false;
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        return IPAddress.IsLoopback(ip);
+    }
+
+    internal static bool IsTrustedLanOrLoopback(IPAddress? ip)
+    {
+        if (ip == null) return false;
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        if (IPAddress.IsLoopback(ip)) return true;
+
+        if (ip.AddressFamily == AddressFamily.InterNetwork)
+        {
+            var b = ip.GetAddressBytes();
+            if (b.Length != 4) return false;
+            if (b[0] == 127) return true;                                // 127.0.0.0/8 loopback
+            if (b[0] == 10) return true;                                 // 10.0.0.0/8 RFC1918
+            if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;    // 172.16.0.0/12 RFC1918
+            if (b[0] == 192 && b[1] == 168) return true;                 // 192.168.0.0/16 RFC1918
+            if (b[0] == 100 && (b[1] & 0xC0) == 64) return true;         // 100.64.0.0/10 Tailscale CGNAT
+        }
+        return false;
+    }
+
+    private static string? ReadGatewayToken()
+    {
+        try
+        {
+            var tokPath = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                "local-aide", "state", "gateway-token.txt");
+            if (!File.Exists(tokPath)) return null;
+            var tok = File.ReadAllText(tokPath, Encoding.UTF8).Trim();
+            return tok.Length >= 24 ? tok : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool ConstantTimeEquals(string a, string b)
+    {
+        var aBytes = Encoding.UTF8.GetBytes(a);
+        var bBytes = Encoding.UTF8.GetBytes(b);
+        return aBytes.Length == bBytes.Length && CryptographicOperations.FixedTimeEquals(aBytes, bBytes);
+    }
+
+    internal static (bool Allowed, string HttpStatus, string ErrorJson) AuthorizeMutatingRequest(
+        IPAddress? remoteIp,
+        IReadOnlyDictionary<string, string> headers,
+        string? expectedToken,
+        bool requireLanToken)
+    {
+        if (!IsTrustedLanOrLoopback(remoteIp))
+            return (false, "403 Forbidden", "{\"error\":\"forbidden\"}");
+
+        if (IsLoopbackIp(remoteIp))
+            return (true, "200 OK", "");
+
+        string? providedToken = null;
+        if (headers.TryGetValue("Authorization", out var authHeader) &&
+            authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        {
+            providedToken = authHeader["Bearer ".Length..].Trim();
+        }
+        else if (headers.TryGetValue("X-Local-Aide-Token", out var customToken))
+        {
+            providedToken = customToken.Trim();
+        }
+
+        bool hasExpectedToken = !string.IsNullOrWhiteSpace(expectedToken) && expectedToken.Length >= 24;
+        if (!string.IsNullOrEmpty(providedToken))
+        {
+            if (hasExpectedToken && !ConstantTimeEquals(providedToken, expectedToken!))
+                return (false, "401 Unauthorized", "{\"error\":\"unauthorized\"}");
+            return (true, "200 OK", "");
+        }
+
+        if (requireLanToken && hasExpectedToken)
+            return (false, "401 Unauthorized", "{\"error\":\"token required\"}");
+
+        return (true, "200 OK", "");
+    }
+
+    internal static (bool Ok, string HttpStatus, string ErrorJson, string? CompactLine) ValidateAndCompactSampleJson(string body)
+    {
+        if (Encoding.UTF8.GetByteCount(body) > MaxSampleBodyBytes)
+            return (false, "413 Payload Too Large", "{\"error\":\"sample exceeds 64KB limit\"}", null);
+
+        if (string.IsNullOrWhiteSpace(body))
+            return (false, "400 Bad Request", "{\"error\":\"empty sample body\"}", null);
+
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return (false, "400 Bad Request", "{\"error\":\"sample must be a JSON object\"}", null);
+
+            var compact = JsonSerializer.Serialize(doc.RootElement);
+            if (compact.IndexOf('\n') >= 0 || compact.IndexOf('\r') >= 0)
+                return (false, "400 Bad Request", "{\"error\":\"invalid sample serialization\"}", null);
+
+            return (true, "200 OK", "", compact);
+        }
+        catch (JsonException)
+        {
+            return (false, "400 Bad Request", "{\"error\":\"invalid JSON object\"}", null);
+        }
+    }
+
     private async Task HandleClientAsync(TcpClient client)
     {
         using (client)
         {
-            client.ReceiveTimeout = 2000;
+            client.ReceiveTimeout = 5000;
             client.SendTimeout = 2000;
             try
             {
                 using var stream = client.GetStream();
-                var reqText = await ReadHttpRequestAsync(stream);
-                if (string.IsNullOrEmpty(reqText)) return;
+                var req = await ReadHttpRequestAsync(stream, _cts.Token);
+                if (req.Outcome == HttpReadOutcome.PayloadTooLarge)
+                {
+                    await WriteResponseAsync(stream, "413 Payload Too Large", "{\"error\":\"payload too large\"}");
+                    return;
+                }
+                if (req.Outcome != HttpReadOutcome.Ok || string.IsNullOrEmpty(req.Method) || string.IsNullOrEmpty(req.Path))
+                    return;
 
-                var headerEnd = reqText.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-                var headerPart = headerEnd >= 0 ? reqText[..headerEnd] : reqText;
-                var bodyPart = headerEnd >= 0 ? reqText[(headerEnd + 4)..] : "";
-                var firstLine = headerPart.Split("\r\n")[0];
-                var parts = firstLine.Split(' ');
-                if (parts.Length < 2) return;
-                var method = parts[0];
-                var path = parts[1];
+                var method = req.Method;
+                var path = req.Path;
+                var bodyPart = req.Body;
+
+                bool isMutating = method.Equals("POST", StringComparison.OrdinalIgnoreCase) &&
+                                  (path.StartsWith("/ingest/", StringComparison.OrdinalIgnoreCase) ||
+                                   path.StartsWith("/train/", StringComparison.OrdinalIgnoreCase));
+                if (isMutating)
+                {
+                    var remoteIp = (client.Client.RemoteEndPoint as IPEndPoint)?.Address;
+                    var requireTok = string.Equals(Environment.GetEnvironmentVariable("LOCAL_AIDE_REQUIRE_LAN_TOKEN"), "1", StringComparison.Ordinal);
+                    var (allowed, errStatus, errJson) = AuthorizeMutatingRequest(remoteIp, req.Headers, ReadGatewayToken(), requireTok);
+                    if (!allowed)
+                    {
+                        await WriteResponseAsync(stream, errStatus, errJson);
+                        return;
+                    }
+                }
 
                 if (method == "GET" && (path == "/stats" || path == "/"))
                 {
@@ -1185,14 +1463,29 @@ public sealed class LanStatsServer : IDisposable
                 }
                 else if (method == "POST" && path == "/ingest/sample")
                 {
+                    var (ok, errStatus, errJson, compactLine) = ValidateAndCompactSampleJson(bodyPart);
+                    if (!ok || compactLine == null)
+                    {
+                        await WriteResponseAsync(stream, errStatus, errJson);
+                        return;
+                    }
                     try
                     {
-                        var inboxPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "local-aide", "state", "training-inbox.jsonl");
-                        Directory.CreateDirectory(Path.GetDirectoryName(inboxPath)!);
-                        if (!string.IsNullOrWhiteSpace(bodyPart))
-                            File.AppendAllText(inboxPath, bodyPart.Trim() + Environment.NewLine, new UTF8Encoding(false));
+                        var inboxPath = SampleInboxPathOverride ?? Path.Combine(
+                            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                            "local-aide", "state", "training-inbox.jsonl");
+                        var dir = Path.GetDirectoryName(inboxPath);
+                        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                        lock (_sampleWriteLock)
+                        {
+                            File.AppendAllText(inboxPath, compactLine + "\n", new UTF8Encoding(false));
+                        }
                     }
-                    catch { }
+                    catch
+                    {
+                        await WriteResponseAsync(stream, "500 Internal Server Error", "{\"error\":\"failed to persist sample\"}");
+                        return;
+                    }
                     await WriteResponseAsync(stream, "200 OK", "{\"ok\":true}");
                 }
                 else if (method == "POST" && path == "/ingest/tick")
@@ -1228,38 +1521,107 @@ public sealed class LanStatsServer : IDisposable
         }
     }
 
-    private static async Task<string> ReadHttpRequestAsync(NetworkStream stream)
+    private static readonly byte[] HeaderTerminator = { (byte)'\r', (byte)'\n', (byte)'\r', (byte)'\n' };
+
+    private static int FindHeaderTerminator(byte[] buffer, int length)
+        => new ReadOnlySpan<byte>(buffer, 0, length).IndexOf(HeaderTerminator);
+
+    internal static async Task<HttpReadResult> ReadHttpRequestAsync(
+        Stream stream,
+        CancellationToken serverCt,
+        TimeSpan? readTimeout = null)
     {
-        var ms = new MemoryStream();
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(serverCt);
+        timeoutCts.CancelAfter(readTimeout ?? TimeSpan.FromSeconds(5));
+
+        using var ms = new MemoryStream();
         var buf = new byte[4096];
+        int headerEndByte = -1;
         int contentLength = 0;
-        int headerEnd = -1;
+        string method = "";
+        string path = "";
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
         while (true)
         {
-            int n = await stream.ReadAsync(buf, 0, buf.Length);
-            if (n <= 0) break;
-            ms.Write(buf, 0, n);
-            var text = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
-            if (headerEnd < 0)
+            int n;
+            try
             {
-                headerEnd = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-                if (headerEnd >= 0)
+                n = await stream.ReadAsync(buf.AsMemory(0, buf.Length), timeoutCts.Token);
+            }
+            catch (OperationCanceledException) when (!serverCt.IsCancellationRequested)
+            {
+                return new HttpReadResult(HttpReadOutcome.TimedOut, "", "", headers, "");
+            }
+
+            if (n <= 0) break;
+
+            if (ms.Length + n > MaxRequestBytes)
+                return new HttpReadResult(HttpReadOutcome.PayloadTooLarge, method, path, headers, "");
+
+            ms.Write(buf, 0, n);
+
+            if (headerEndByte < 0)
+            {
+                headerEndByte = FindHeaderTerminator(ms.GetBuffer(), (int)ms.Length);
+                if (headerEndByte >= 0)
                 {
-                    foreach (var line in text[..headerEnd].Split("\r\n"))
+                    var headerText = Encoding.UTF8.GetString(ms.GetBuffer(), 0, headerEndByte);
+                    var lines = headerText.Split("\r\n");
+                    if (lines.Length > 0)
                     {
-                        if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
-                            int.TryParse(line["Content-Length:".Length..].Trim(), out contentLength);
+                        var firstParts = lines[0].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                        if (firstParts.Length >= 2)
+                        {
+                            method = firstParts[0];
+                            path = firstParts[1];
+                        }
                     }
+                    for (int i = 1; i < lines.Length; i++)
+                    {
+                        int colon = lines[i].IndexOf(':');
+                        if (colon > 0)
+                        {
+                            var k = lines[i][..colon].Trim();
+                            var v = lines[i][(colon + 1)..].Trim();
+                            headers[k] = v;
+                        }
+                    }
+                    if (headers.TryGetValue("Content-Length", out var clStr) && int.TryParse(clStr, out var cl) && cl > 0)
+                    {
+                        contentLength = cl;
+                    }
+                    if ((long)headerEndByte + 4L + contentLength > MaxRequestBytes)
+                        return new HttpReadResult(HttpReadOutcome.PayloadTooLarge, method, path, headers, "");
                 }
             }
-            if (headerEnd >= 0)
+
+            if (headerEndByte >= 0)
             {
-                int bodyBytes = (int)ms.Length - Encoding.UTF8.GetByteCount(text[..(headerEnd + 4)]);
-                if (bodyBytes >= contentLength) return text;
+                int bodyStart = headerEndByte + 4;
+                int receivedBodyBytes = (int)ms.Length - bodyStart;
+                if (receivedBodyBytes >= contentLength)
+                {
+                    int decodeLen = contentLength > 0 ? Math.Min(contentLength, receivedBodyBytes) : 0;
+                    var body = decodeLen > 0
+                        ? Encoding.UTF8.GetString(ms.GetBuffer(), bodyStart, decodeLen)
+                        : "";
+                    return new HttpReadResult(HttpReadOutcome.Ok, method, path, headers, body);
+                }
             }
-            if (ms.Length > 256 * 1024) break;
         }
-        return Encoding.UTF8.GetString(ms.ToArray());
+
+        if (ms.Length == 0 || headerEndByte < 0)
+            return new HttpReadResult(HttpReadOutcome.Empty, method, path, headers, "");
+
+        int finalBodyStart = headerEndByte + 4;
+        int finalBodyLen = Math.Max(0, (int)ms.Length - finalBodyStart);
+        if (contentLength > 0 && finalBodyLen > contentLength)
+            finalBodyLen = contentLength;
+        var finalBody = finalBodyLen > 0
+            ? Encoding.UTF8.GetString(ms.GetBuffer(), finalBodyStart, finalBodyLen)
+            : "";
+        return new HttpReadResult(HttpReadOutcome.Ok, method, path, headers, finalBody);
     }
 
     private static async Task WriteResponseAsync(NetworkStream stream, string status, string json)

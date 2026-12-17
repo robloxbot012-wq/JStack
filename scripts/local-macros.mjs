@@ -18,10 +18,12 @@ import {
   readdirSync,
   readSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve, relative, basename, extname, isAbsolute } from "node:path";
 import { runLocalAide } from "./local-aide-client.mjs";
+import { applyTextPatches } from "./patch-utils.mjs";
 
 // ── Shared helpers ──────────────────────────────────────────────────────────
 
@@ -175,12 +177,17 @@ function syntaxCheck(filePath) {
     return { ok: res.status === 0, output: (res.stderr || res.stdout || "").trim() };
   }
   if (ext === ".py") {
-    const res = spawnSync("python", ["-m", "py_compile", filePath], {
-      encoding: "utf8",
-      windowsHide: true,
-      timeout: 10000,
-    });
-    return { ok: res.status === 0, output: (res.stderr || res.stdout || "").trim() };
+    const pyBins = process.platform === "win32" ? ["python", "python3"] : ["python3", "python"];
+    for (const bin of pyBins) {
+      const res = spawnSync(bin, ["-m", "py_compile", filePath], {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 10000,
+      });
+      if (res.error && res.error.code === "ENOENT") continue;
+      return { ok: res.status === 0, output: (res.stderr || res.stdout || "").trim() };
+    }
+    return { ok: true, output: "" };
   }
   return { ok: true, output: "" }; // no check for other types
 }
@@ -502,46 +509,38 @@ Apply the instruction. Output strict JSON.`;
 
     // Validate all targets exist verbatim before writing
     let workingContent = fileExists ? originalContent : "";
-    let allTargetsValid = true;
-    const validationErrors = [];
-
-    for (let i = 0; i < parsed.edits.length; i++) {
-      const { target, replacement } = parsed.edits[i];
-      if (typeof target !== "string" || typeof replacement !== "string") {
-        validationErrors.push(`edit[${i}]: target/replacement must be strings`);
-        allTargetsValid = false;
-        continue;
+    // Apply all edits using pure LF-normalized patch engine (prevents CRLF offset skew and \r\r\n)
+    let finalContent = originalContent;
+    let validationErrors = [];
+    const fullReplaceIdx = parsed.edits.findIndex((e) => e && typeof e.target === "string" && e.target === "");
+    if (fullReplaceIdx >= 0) {
+      const repl = parsed.edits[fullReplaceIdx].replacement;
+      if (typeof repl !== "string") {
+        validationErrors.push(`edit[${fullReplaceIdx}]: replacement must be string`);
+      } else {
+        const rest = parsed.edits.slice(fullReplaceIdx + 1);
+        finalContent = eol === "\r\n"
+          ? repl.replace(/\r\n/g, "\n").replace(/\n/g, "\r\n")
+          : repl.replace(/\r\n/g, "\n");
+        if (rest.length > 0) {
+          const applied = applyTextPatches(finalContent, rest);
+          if (!applied.ok) {
+            validationErrors = applied.errors;
+          } else {
+            finalContent = applied.content;
+          }
+        }
       }
-
-      if (target === "") {
-        // Full file replacement (new file)
-        workingContent = replacement;
-        continue;
+    } else {
+      const applied = applyTextPatches(originalContent, parsed.edits);
+      if (!applied.ok) {
+        validationErrors = applied.errors;
+      } else {
+        finalContent = applied.content;
       }
-
-      // Normalize EOL for matching
-      const normalizedWorking = normalizeEol(workingContent);
-      const normalizedTarget = normalizeEol(target);
-
-      const idx = normalizedWorking.indexOf(normalizedTarget);
-      if (idx === -1) {
-        validationErrors.push(`edit[${i}]: target not found in file: "${target.slice(0, 80)}..."`);
-        allTargetsValid = false;
-        continue;
-      }
-
-      // Replace in the normalized content, then restore EOL
-      const before = workingContent.slice(
-        0,
-        normalizeEol(workingContent.slice(0, idx)).length
-      );
-      const after = workingContent.slice(
-        idx + normalizeEol(target).length
-      );
-      workingContent = before + replacement + after;
     }
 
-    if (!allTargetsValid) {
+    if (validationErrors.length > 0) {
       results.push({
         path: filePath,
         status: "error",
@@ -551,15 +550,10 @@ Apply the instruction. Output strict JSON.`;
       continue;
     }
 
-    // Write the file
+    // Write the file and roll back if syntax check fails
     try {
       const dir = join(absPath, "..");
       if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-
-      // Restore original EOL style
-      const finalContent = eol === "\r\n"
-        ? workingContent.replace(/\n/g, "\r\n")
-        : workingContent;
 
       writeFileSync(absPath, finalContent, "utf8");
 
@@ -568,8 +562,6 @@ Apply the instruction. Output strict JSON.`;
       const newLines = finalContent.split(/\r?\n/).length;
       const added = Math.max(0, newLines - origLines);
       const removed = Math.max(0, origLines - newLines);
-      totalAdded += added;
-      totalRemoved += removed;
 
       // Syntax check
       let syntaxOk = true;
@@ -580,17 +572,30 @@ Apply the instruction. Output strict JSON.`;
         syntaxOutput = check.output;
       }
 
-      results.push({
-        path: filePath,
-        status: syntaxOk ? "patched" : "syntax-error",
-        detail: syntaxOk
-          ? (parsed.summary || "applied")
-          : `Syntax check failed: ${syntaxOutput}`,
-        added,
-        removed,
-      });
-
-      if (!syntaxOk) anyError = true;
+      if (!syntaxOk) {
+        try {
+          if (fileExists) writeFileSync(absPath, originalContent, "utf8");
+          else unlinkSync(absPath);
+        } catch {}
+        results.push({
+          path: filePath,
+          status: "syntax-error",
+          detail: `Syntax check failed (rolled back): ${syntaxOutput}`,
+          added: 0,
+          removed: 0,
+        });
+        anyError = true;
+      } else {
+        totalAdded += added;
+        totalRemoved += removed;
+        results.push({
+          path: filePath,
+          status: "patched",
+          detail: parsed.summary || "applied",
+          added,
+          removed,
+        });
+      }
     } catch (err) {
       results.push({
         path: filePath,
@@ -647,7 +652,8 @@ export async function runLocalTestFixLoop({
   }
 
   const workDir = resolve(cwd);
-  const allowedFiles = new Set(files.map((f) => resolve(f)));
+  const normKey = (p) => (process.platform === "win32" ? resolve(workDir, p).toLowerCase() : resolve(workDir, p));
+  const allowedFiles = new Set(files.map((f) => normKey(f)));
 
   // ── Iteration 0: Run the command ──
   const runCmd = (cmd, dir) => {
@@ -684,7 +690,7 @@ export async function runLocalTestFixLoop({
     // Build file contents for the LLM
     const fileBlocks = [];
     for (const f of files) {
-      const absF = resolve(f);
+      const absF = resolve(workDir, f);
       if (existsSync(absF)) {
         const content = readBounded(absF, 8000);
         fileBlocks.push(`=== FILE: ${f} ===\n${content}`);
@@ -742,34 +748,23 @@ Analyze the test failure and provide the minimal fix. Output strict JSON.`;
       const { path: editPath, target, replacement } = fileEdit;
       if (!editPath || typeof target !== "string" || typeof replacement !== "string") continue;
 
-      const absEditPath = resolve(editPath);
+      const absEditPath = resolve(workDir, editPath);
+      const relToWork = relative(workDir, absEditPath);
+      const insideWorkDir = Boolean(relToWork) && !relToWork.startsWith("..") && !isAbsolute(relToWork);
 
-      // Validate: only edit files in the allowed list or inside cwd
-      const isAllowed = allowedFiles.has(absEditPath) ||
-        absEditPath.startsWith(workDir + "/") ||
-        absEditPath.startsWith(workDir + "\\");
+      // Validate: if explicit files list provided, enforce it (case-insensitive on Windows); otherwise require inside workDir
+      const isAllowed = allowedFiles.size > 0
+        ? allowedFiles.has(normKey(editPath))
+        : insideWorkDir;
 
       if (!isAllowed) continue;
       if (!existsSync(absEditPath)) continue;
 
-      const eol = detectEol(absEditPath);
       const content = readFileSync(absEditPath, "utf8");
-      const normalizedContent = normalizeEol(content);
-      const normalizedTarget = normalizeEol(target);
+      const applied = applyTextPatches(content, [{ target, replacement }]);
+      if (!applied.ok) continue;
 
-      const idx = normalizedContent.indexOf(normalizedTarget);
-      if (idx === -1) continue; // target not found, skip
-
-      const before = content.slice(0, normalizeEol(content.slice(0, idx)).length);
-      const after = content.slice(idx + normalizedTarget.length);
-      let newContent = before + replacement + after;
-
-      // Restore EOL
-      if (eol === "\r\n") {
-        newContent = newContent.replace(/\n/g, "\r\n");
-      }
-
-      writeFileSync(absEditPath, newContent, "utf8");
+      writeFileSync(absEditPath, applied.content, "utf8");
       changedFiles.add(editPath);
       editsApplied++;
     }
@@ -920,32 +915,84 @@ Changed files: ${[...changedFiles].join(", ") || "(unknown)"}`;
 
   // ── Auto-fix if requested ──
   if (autoFix) {
-    // Try to extract JSON fixes from the review
-    const jsonMatch = finalText.match(/\{"fixes"\s*:\s*\[[\s\S]*?\]\s*\}/);
-    if (jsonMatch) {
+    // Extract balanced JSON object containing "fixes" (handles ] inside code strings)
+    const extractFixesJson = (text) => {
+      const marker = text.indexOf('"fixes"');
+      if (marker < 0) return null;
+      const start = text.lastIndexOf("{", marker);
+      if (start < 0) return null;
+      let depth = 0;
+      let inStr = false;
+      let esc = false;
+      for (let i = start; i < text.length; i++) {
+        const ch = text[i];
+        if (inStr) {
+          if (esc) { esc = false; continue; }
+          if (ch === "\\") { esc = true; continue; }
+          if (ch === '"') inStr = false;
+          continue;
+        }
+        if (ch === '"') { inStr = true; continue; }
+        if (ch === "{") depth++;
+        else if (ch === "}") {
+          depth--;
+          if (depth === 0) return text.slice(start, i + 1);
+        }
+      }
+      return null;
+    };
+    const jsonBlock = extractFixesJson(finalText);
+    if (jsonBlock) {
       try {
-        const fixData = JSON.parse(jsonMatch[0]);
+        const fixData = JSON.parse(jsonBlock);
         if (Array.isArray(fixData.fixes) && fixData.fixes.length > 0) {
-          // LLM-supplied paths must stay inside the repo (no ../ or absolute escapes).
           const rootAbs = resolve(workDir);
           const safeFixes = fixData.fixes.filter((f) => {
             if (!f || typeof f.path !== "string" || !f.path.trim()) return false;
             const rel = relative(rootAbs, resolve(rootAbs, f.path));
             return Boolean(rel) && !rel.startsWith("..") && !isAbsolute(rel);
           });
-          const patchEdits = safeFixes.map((f) => ({
-            path: join(workDir, f.path),
-            instruction: `Apply mechanical fix: ${String(f.target ?? "").slice(0, 60) || "(see review)"}`,
-          }));
-          if (patchEdits.length === 0) {
+          if (safeFixes.length === 0) {
             finalText += "\n\n=== AUTO-FIX SKIPPED: no fixes with in-repo paths ===";
           } else {
-            const patchResult = await runLocalApplyPatch({
-              edits: patchEdits,
-              syntaxCheck: true,
-              timeoutMs,
-            });
-            finalText += `\n\n=== AUTO-FIX RESULTS ===\n${patchResult.text}`;
+            const directApplied = [];
+            const fallbackEdits = [];
+            for (const f of safeFixes) {
+              const absTarget = resolve(rootAbs, f.path);
+              if (
+                existsSync(absTarget) &&
+                typeof f.target === "string" &&
+                f.target.length > 0 &&
+                typeof f.replacement === "string"
+              ) {
+                const orig = readFileSync(absTarget, "utf8");
+                const patched = applyTextPatches(orig, [{ target: f.target, replacement: f.replacement }]);
+                if (patched.ok) {
+                  writeFileSync(absTarget, patched.content, "utf8");
+                  const syn = syntaxCheck(absTarget);
+                  if (!syn.ok) {
+                    writeFileSync(absTarget, orig, "utf8");
+                    directApplied.push(`${f.path}: syntax-error (rolled back)`);
+                  } else {
+                    directApplied.push(`${f.path}: patched`);
+                  }
+                  continue;
+                }
+              }
+              fallbackEdits.push({
+                path: absTarget,
+                instruction: `Apply mechanical fix replacing ${JSON.stringify(String(f.target ?? "").slice(0, 120))} with ${JSON.stringify(String(f.replacement ?? "").slice(0, 120))}`,
+              });
+            }
+            if (fallbackEdits.length > 0) {
+              const patchResult = await runLocalApplyPatch({
+                edits: fallbackEdits,
+                syntaxCheck: true,
+                timeoutMs,
+              });
+              directApplied.push(patchResult.text);
+            }
+            finalText += `\n\n=== AUTO-FIX RESULTS ===\n${directApplied.join("\n")}`;
           }
         }
       } catch {

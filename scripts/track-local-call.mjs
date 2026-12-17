@@ -1,9 +1,9 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { isTestIsolated, resolveStateDir } from "./runtime-config.mjs";
+import { pruneStaleDirFiles } from "./hook-common.mjs";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const SESSIONS_DIR = join(resolve(__dirname, ".."), "state", "sessions");
+const SESSION_PRUNE_AGE_MS = 24 * 60 * 60 * 1000;
 
 let raw = "";
 process.stdin.setEncoding("utf8");
@@ -65,23 +65,26 @@ process.stdin.on("end", () => {
     }
 
     if (!isLocalMcp && !isLocalCli) process.exit(0);
+    if (isTestIsolated()) process.exit(0);
 
     const convRaw = String(payload.conversationId || payload.conversation_id || payload.session_id || "");
     if (!convRaw) process.exit(0);
 
     const convKey = convRaw.replace(/[^a-zA-Z0-9_-]/g, "_");
-    mkdirSync(SESSIONS_DIR, { recursive: true });
+    const sessionsDir = join(resolveStateDir(), "sessions");
+    mkdirSync(sessionsDir, { recursive: true });
     const now = new Date().toISOString();
-    writeFileSync(join(SESSIONS_DIR, `${convKey}.call`), now, "utf8");
+    writeFileSync(join(sessionsDir, `${convKey}.call`), now, "utf8");
     if (isLocalLlm || isLocalCli) {
-      writeFileSync(join(SESSIONS_DIR, `${convKey}.llm`), now, "utf8");
+      writeFileSync(join(sessionsDir, `${convKey}.llm`), now, "utf8");
     }
     if (isLocalSwarm) {
-      writeFileSync(join(SESSIONS_DIR, `${convKey}.swarm`), now, "utf8");
+      writeFileSync(join(sessionsDir, `${convKey}.swarm`), now, "utf8");
     }
     if (isLocalAgents) {
-      writeFileSync(join(SESSIONS_DIR, `${convKey}.agents`), now, "utf8");
+      writeFileSync(join(sessionsDir, `${convKey}.agents`), now, "utf8");
     }
+    if (Math.random() < 0.05) pruneStaleDirFiles(sessionsDir, SESSION_PRUNE_AGE_MS);
   } catch {}
   process.exit(0);
 });

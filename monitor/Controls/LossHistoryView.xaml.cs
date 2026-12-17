@@ -100,6 +100,7 @@ public partial class LossHistoryView : UserControl
     public void RenderFromStore()
     {
         if (!IsLoaded || _poller == null || BigLossCanvas == null) return;
+        UpdateScopeButtonBrushes();
 
         bool promotedOnly = PromotedOnlyCheck?.IsChecked == true;
         var history = _poller.LossHistory.GetSnapshot();
@@ -877,19 +878,26 @@ public partial class LossHistoryView : UserControl
         RenderFromStore();
     }
 
+    private void UpdateScopeButtonBrushes()
+    {
+        var activeBrush = ResBrush("SurfaceControlHover", Color.FromRgb(55, 55, 63));
+        if (AllRunsButton != null)
+            AllRunsButton.Background = _latestRunOnly ? Brushes.Transparent : activeBrush;
+        if (LatestRunButton != null)
+            LatestRunButton.Background = _latestRunOnly ? activeBrush : Brushes.Transparent;
+    }
+
     private void AllRunsButton_Click(object sender, RoutedEventArgs e)
     {
         _latestRunOnly = false;
-        AllRunsButton.Background = new SolidColorBrush(Color.FromRgb(33, 38, 45));
-        LatestRunButton.Background = Brushes.Transparent;
+        UpdateScopeButtonBrushes();
         RenderFromStore();
     }
 
     private void LatestRunButton_Click(object sender, RoutedEventArgs e)
     {
         _latestRunOnly = true;
-        LatestRunButton.Background = new SolidColorBrush(Color.FromRgb(33, 38, 45));
-        AllRunsButton.Background = Brushes.Transparent;
+        UpdateScopeButtonBrushes();
         RenderFromStore();
     }
 

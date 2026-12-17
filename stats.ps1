@@ -15,10 +15,12 @@ $byMode = @{}
 foreach ($l in $lines) {
     $parts = $l -split "`t"
     if ($parts.Count -lt 5) { continue }
+    $pBytes = 0L
+    $rBytes = 0L
+    if (-not [long]::TryParse($parts[4], [ref]$pBytes)) { continue }
+    if ($parts.Count -ge 6) { [void][long]::TryParse($parts[5], [ref]$rBytes) }
     $totalCalls++
     $mode = $parts[3]
-    $pBytes = [long]$parts[4]
-    $rBytes = if ($parts.Count -ge 6) { [long]$parts[5] } else { 0L }
     if ($mode -like 'cache-hit:*' -or $mode -like 'reuse:*') { $cacheHits++ }
     $totalPromptBytes += $pBytes
     $totalReplyBytes += $rBytes
@@ -26,8 +28,8 @@ foreach ($l in $lines) {
     $byMode[$mode]++
 }
 
-$estInputTokensOffloaded = [int][Math]::Round($totalPromptBytes / 4.0)
-$estOutputTokensOffloaded = [int][Math]::Round($totalReplyBytes / 4.0)
+$estInputTokensOffloaded = [long][Math]::Round($totalPromptBytes / 4.0)
+$estOutputTokensOffloaded = [long][Math]::Round($totalReplyBytes / 4.0)
 $estTotalSaved = $estInputTokensOffloaded + $estOutputTokensOffloaded
 $hitRate = if ($totalCalls -gt 0) { [Math]::Round(($cacheHits / $totalCalls) * 100, 1) } else { 0 }
 

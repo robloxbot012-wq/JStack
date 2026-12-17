@@ -18,17 +18,21 @@ const unitOnly = process.argv.includes("--unit");
 
 // verify-gates.mjs needs a gate id argument and is driven by GATES.md; run it via its own CHECK lines.
 const SKIP = new Set(["verify-gates.mjs"]);
-const LIVE = new Set(["verify-all-modes.mjs", "verify-mcp-agents.mjs", "verify-local-agent.mjs"]);
+// Suites that require live ServerPC completely (cannot run offline)
+const LIVE_ONLY = new Set(["verify-all-modes.mjs"]);
+// Suites that support --unit-only in offline mode
+const SUPPORTS_UNIT_FLAG = new Set(["verify-local-agent.mjs", "verify-mcp-agents.mjs"]);
 
 const suites = readdirSync(__dirname)
   .filter((f) => /^verify-.*\.mjs$/.test(f) && !SKIP.has(f))
-  .filter((f) => !(unitOnly && LIVE.has(f)))
+  .filter((f) => !(unitOnly && LIVE_ONLY.has(f)))
   .sort();
 
 const results = [];
 for (const name of suites) {
   const t0 = Date.now();
-  const r = spawnSync(process.execPath, [join(__dirname, name)], {
+  const extraArgs = unitOnly && SUPPORTS_UNIT_FLAG.has(name) ? ["--unit-only"] : [];
+  const r = spawnSync(process.execPath, [join(__dirname, name), ...extraArgs], {
     cwd: __dirname,
     encoding: "utf8",
     windowsHide: true,

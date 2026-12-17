@@ -24,11 +24,13 @@ import {
   getModelName,
   httpRequestJson,
   invalidateEndpointCache,
+  isPidAlive,
+  isTestIsolated,
   resolveOllamaEndpoint,
   STATE_DIR,
 } from "./runtime-config.mjs";
 import { getLocalAiDisabledReason } from "./training-guard.mjs";
-import { recordLocalFailure, recordLocalSuccess } from "./circuit-breaker.mjs";
+import { getCircuitBreakerReason, recordLocalFailure, recordLocalSuccess } from "./circuit-breaker.mjs";
 
 const CACHE_DIR = join(STATE_DIR, "cache");
 const OUTPUTS_DIR = join(STATE_DIR, "outputs");
@@ -114,16 +116,6 @@ const SKIP_DIRS = new Set([
   "node_modules", ".git", "dist", "build", "out", ".next", ".venv", "venv",
   "__pycache__", "target", "bin", "obj", ".idea", ".vscode", ".cursor", "coverage",
 ]);
-
-function isPidAlive(pid) {
-  if (!pid || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 async function acquireSlot(timeoutMs = SLOT_WAIT_MAX_MS) {
   mkdirSync(SLOTS_DIR, { recursive: true });
@@ -518,7 +510,7 @@ function redactTrainingText(text) {
   s = s.replace(/\bsk-ant-[A-Za-z0-9_-]{20,}/g, "[REDACTED_ANTHROPIC_KEY]");
   s = s.replace(/\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}/g, "[REDACTED_API_KEY]");
   s = s.replace(/\bAIza[0-9A-Za-z_-]{30,}/g, "[REDACTED_GOOGLE_KEY]");
-  s = s.replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g, "[REDACTED_GH_TOKEN]");
+  s = s.replace(/\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}/g, "[REDACTED_GH_TOKEN]");
   s = s.replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "[REDACTED_AWS_KEY]");
   s = s.replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[REDACTED_JWT]");
   s = s.replace(/\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi, "Bearer [REDACTED_TOKEN]");
@@ -1029,15 +1021,41 @@ export async function runLocalAide(input = {}) {
     };
   }
 
+  const formatTriageDirect = (reasonLabel) => {
+    const rawCmdBytes = Buffer.byteLength(rawCmdOut, "utf8");
+    let directOut = rawCmdOut;
+    if (rawCmdBytes > COMPACT_THRESHOLD_BYTES) {
+      const savedPath = isTestIsolated() ? "" : archiveRawOutput(OUTPUTS_DIR, jobId, rawCmdOut);
+      const det = compactTextDeterministic(rawCmdOut, 2400);
+      const savedRef = savedPath ? `; full verbatim output saved to ${savedPath}` : "";
+      directOut = `${det}\n\n[Auto-compacted (deterministic) from ${(rawCmdBytes / 1024).toFixed(1)}KB -> ${(Buffer.byteLength(det, "utf8") / 1024).toFixed(1)}KB${savedRef}]`;
+    } else {
+      directOut = compactTextDeterministic(rawCmdOut, 2400);
+    }
+    return {
+      isError: false,
+      text: `[triage-direct: ${reasonLabel}; returning compacted output, exit=${rawCmdCode}]\n${directOut}`,
+    };
+  };
+
+  const breakerReason = getCircuitBreakerReason();
+  if (breakerReason) {
+    if (modeTag === "triage") {
+      return formatTriageDirect(breakerReason);
+    }
+    return {
+      isError: true,
+      text: `local-aide: ${breakerReason}. Proceed directly on the cloud model.`,
+    };
+  }
+
   const endpoint = await resolveOllamaEndpoint();
   if (!endpoint) {
-    recordLocalFailure("ServerPC Ollama unreachable", { immediateOpen: false });
+    if (!input.bestEffort) {
+      recordLocalFailure("ServerPC Ollama unreachable", { immediateOpen: false });
+    }
     if (modeTag === "triage") {
-      const directOut = compactTextDeterministic(rawCmdOut, 2400);
-      return {
-        isError: false,
-        text: `[triage-direct: ServerPC Ollama unreachable; returning compacted output, exit=${rawCmdCode}]\n${directOut}`,
-      };
+      return formatTriageDirect("ServerPC Ollama unreachable");
     }
     return {
       isError: true,
@@ -1246,15 +1264,17 @@ export async function runLocalAide(input = {}) {
   const finalContent = compactResult.text;
   const replyBytes = Buffer.byteLength(finalContent, "utf8");
 
-  try {
-    mkdirSync(CACHE_DIR, { recursive: true });
-    writeFileSync(cacheFile, finalContent, "utf8");
-    writeFileSync(cacheMetaFile, JSON.stringify({ promptTokens: pTok, completionTokens: cTok, summary: plainSummary }), "utf8");
-    if (Date.now() - _lastCachePruneMs > CACHE_PRUNE_INTERVAL_MS) {
-      _lastCachePruneMs = Date.now();
-      pruneCacheLru();
-    }
-  } catch {}
+  if (!isTestIsolated()) {
+    try {
+      mkdirSync(CACHE_DIR, { recursive: true });
+      writeFileSync(cacheFile, finalContent, "utf8");
+      writeFileSync(cacheMetaFile, JSON.stringify({ promptTokens: pTok, completionTokens: cTok, summary: plainSummary }), "utf8");
+      if (Date.now() - _lastCachePruneMs > CACHE_PRUNE_INTERVAL_MS) {
+        _lastCachePruneMs = Date.now();
+        pruneCacheLru();
+      }
+    } catch {}
+  }
 
   const doneRec = {
     ts: new Date().toISOString(),
@@ -1277,12 +1297,14 @@ export async function runLocalAide(input = {}) {
 
   // Forward redacted training sample
   if (rawReplyBytes >= 40 && promptBytes <= 48000) {
+    const redactedSystem = redactTrainingText(systemPrompt);
     sendTelemetry(endpoint, "/ingest/sample", {
       ts: new Date().toISOString(),
       sourceHost: getMachineName(),
       mode: modeTag,
       model,
-      system: redactTrainingText(systemPrompt),
+      systemPrompt: redactedSystem,
+      system: redactedSystem,
       prompt: redactTrainingText(prompt),
       response: redactTrainingText(res.content),
       tps,

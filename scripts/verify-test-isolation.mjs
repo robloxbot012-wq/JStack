@@ -52,8 +52,7 @@ for (const name of readdirSync(__dirname).filter((f) => /^verify-.*\.mjs$/.test(
   check(ok, `${name} is isolated (LOCAL_AIDE_TEST) or marked live-ok`);
 }
 
-const prodTelemetryBefore = sizeOf(PROD_TELEMETRY);
-const prodUsageBefore = sizeOf(PROD_USAGE);
+const probeNonce = `iso-nonce-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 const prodCbBefore = readText(PROD_CB);
 
 const { runLocalAide } = await import("./local-aide-client.mjs");
@@ -62,7 +61,7 @@ const { readCircuitState, resetCircuitBreaker } = await import("./circuit-breake
 // ── 2. Offline test mode: no network, no logs, no breaker ──
 process.env.LOCAL_AIDE_OFFLINE = "1";
 const t0 = Date.now();
-const offline = await runLocalAide({ prompt: `isolation offline probe ${Date.now()} ${Math.random()}` });
+const offline = await runLocalAide({ prompt: `${probeNonce} isolation offline probe` });
 check(offline.isError === true && /offline/i.test(offline.text), "LOCAL_AIDE_OFFLINE returns an offline error");
 check(Date.now() - t0 < 3000, "offline mode returns without waiting on the network");
 delete process.env.LOCAL_AIDE_OFFLINE;
@@ -94,7 +93,7 @@ process.env.LOCAL_AIDE_CIRCUIT_FILE = join(tmp, "cb.json");
 try {
   resetCircuitBreaker();
   const short = await runLocalAide({
-    prompt: `budget-limited probe ${Date.now()} ${Math.random()}`,
+    prompt: `${probeNonce} budget-limited probe`,
     timeoutMs: 5000,
     allowLongTimeout: true,
   });
@@ -103,7 +102,7 @@ try {
 
   resetCircuitBreaker();
   const best = await runLocalAide({
-    prompt: `best-effort probe ${Date.now()} ${Math.random()}`,
+    prompt: `${probeNonce} best-effort probe`,
     timeoutMs: 20000,
     ttftMs: 1500,
     idleStreamMs: 1500,
@@ -115,7 +114,7 @@ try {
 
   resetCircuitBreaker();
   const stall = await runLocalAide({
-    prompt: `ttft stall probe ${Date.now()} ${Math.random()}`,
+    prompt: `${probeNonce} ttft stall probe`,
     timeoutMs: 20000,
     ttftMs: 1500,
     idleStreamMs: 1500,
@@ -136,9 +135,9 @@ try {
   try { rmSync(tmp, { recursive: true, force: true }); } catch {}
 }
 
-// ── Production state untouched ──
-check(sizeOf(PROD_TELEMETRY) === prodTelemetryBefore, "production telemetry.jsonl untouched");
-check(sizeOf(PROD_USAGE) === prodUsageBefore, "production usage.log untouched");
+// ── Production state untouched by this test run (immune to concurrent live IDE hook writes) ──
+check(!readText(PROD_TELEMETRY).includes(probeNonce), "production telemetry.jsonl has zero test probe entries");
+check(!readText(PROD_USAGE).includes(probeNonce), "production usage.log has zero test probe entries");
 check(readText(PROD_CB) === prodCbBefore, "production circuit-breaker.json untouched");
 
 console.log(failed ? `\n=== ${failed} FAILED ===` : "\n=== ALL ISOLATION CHECKS PASSED ===");

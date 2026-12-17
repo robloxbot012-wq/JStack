@@ -59,24 +59,29 @@ function Find-ChatTranscript([string]$Id) {
         $unsafe = $bad -ge 0
     }
     if (-not $unsafe) {
-        $projects = 'C:\Users\Jaydon\.grok\agent-host-daemon\projects'
-        $roots = @(Get-ChildItem -Path $projects -Directory -ErrorAction SilentlyContinue)
-        foreach ($root in $roots) {
-            $transcripts = Join-Path $root.FullName 'agent-transcripts'
-            if (-not (Test-Path -LiteralPath $transcripts)) {
-                continue
-            }
-            $hits = @(Get-ChildItem -Path $transcripts -Directory -Filter $Id -ErrorAction SilentlyContinue)
-            foreach ($hit in $hits) {
-                $file = Join-Path $hit.FullName ($Id + '.jsonl')
-                if (Test-Path -LiteralPath $file) {
-                    $found = $file
-                    break
+        $projectDirs = @(
+            (Join-Path $env:USERPROFILE '.grok\agent-host-daemon\projects'),
+            (Join-Path $env:USERPROFILE '.cursor\projects')
+        )
+        foreach ($projects in $projectDirs) {
+            if (-not (Test-Path -LiteralPath $projects)) { continue }
+            $roots = @(Get-ChildItem -Path $projects -Directory -ErrorAction SilentlyContinue)
+            foreach ($root in $roots) {
+                $transcripts = Join-Path $root.FullName 'agent-transcripts'
+                if (-not (Test-Path -LiteralPath $transcripts)) {
+                    continue
                 }
+                $hits = @(Get-ChildItem -Path $transcripts -Directory -Filter $Id -ErrorAction SilentlyContinue)
+                foreach ($hit in $hits) {
+                    $file = Join-Path $hit.FullName ($Id + '.jsonl')
+                    if (Test-Path -LiteralPath $file) {
+                        $found = $file
+                        break
+                    }
+                }
+                if ($null -ne $found) { break }
             }
-            if ($null -ne $found) {
-                break
-            }
+            if ($null -ne $found) { break }
         }
     }
 

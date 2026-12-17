@@ -1,35 +1,51 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import { getModelName, resolveMonitorEndpoint, STATE_DIR } from "./runtime-config.mjs";
+import {
+  getModelName,
+  isPidAlive,
+  isTestIsolated,
+  resolveMonitorEndpoint,
+  resolveStateDir,
+  writeFileAtomic,
+} from "./runtime-config.mjs";
 import { getCircuitBreakerReason } from "./circuit-breaker.mjs";
 
-const LOCAL_TRAINING_STATUS_PATH = "A:\\qwen4-lora\\state\\training-status.json";
-const LOCAL_CONTINUOUS_MODE_PATH = "A:\\qwen4-lora\\state\\continuous-mode.json";
-const ACTIVE_MODEL_PATH = join(STATE_DIR, "active-model.json");
-const CACHE_DIR = join(STATE_DIR, "cache");
+function getTrainingRootDir() {
+  return process.env.LOCAL_AIDE_TRAINING_DIR || "A:\\qwen4-lora";
+}
+
+function getLocalTrainingStatusPath() {
+  return join(getTrainingRootDir(), "state", "training-status.json");
+}
+
+function getLocalContinuousModePath() {
+  return join(getTrainingRootDir(), "state", "continuous-mode.json");
+}
 
 export function syncActiveModelFromStatus(ts) {
+  if (isTestIsolated()) return;
   try {
+    const stateDir = resolveStateDir();
+    const activeModelPath = join(stateDir, "active-model.json");
+    const cacheDir = join(stateDir, "cache");
     const digest = String(ts?.activeModelDigest || "").trim();
     const version = String(ts?.activeVersion || "base").trim() || "base";
     if (!digest) return;
     let curDigest = "";
-    if (existsSync(ACTIVE_MODEL_PATH)) {
+    if (existsSync(activeModelPath)) {
       try {
-        const cur = JSON.parse(readFileSync(ACTIVE_MODEL_PATH, "utf8"));
+        const cur = JSON.parse(readFileSync(activeModelPath, "utf8"));
         curDigest = String(cur?.digest || "").trim();
       } catch {}
     }
     if (curDigest !== digest) {
-      mkdirSync(STATE_DIR, { recursive: true });
-      writeFileSync(
-        ACTIVE_MODEL_PATH,
-        JSON.stringify({ model: getModelName(), version, digest, syncedUtc: new Date().toISOString() }, null, 2),
-        "utf8"
+      writeFileAtomic(
+        activeModelPath,
+        JSON.stringify({ model: getModelName(), version, digest, syncedUtc: new Date().toISOString() }, null, 2)
       );
-      if (existsSync(CACHE_DIR)) {
-        for (const fn of readdirSync(CACHE_DIR)) {
-          try { unlinkSync(join(CACHE_DIR, fn)); } catch {}
+      if (existsSync(cacheDir)) {
+        for (const fn of readdirSync(cacheDir)) {
+          try { unlinkSync(join(cacheDir, fn)); } catch {}
         }
       }
     }
@@ -44,16 +60,6 @@ export function inQuietHours() {
   return hm >= 30 && hm < 600;
 }
 
-function isPidAlive(pid) {
-  if (!pid || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export async function getTrainingStatus() {
   if (process.env.LOCAL_AIDE_FORCE_TRAINING === "1") {
     return { active: true, state: "running", stage: "forced_test" };
@@ -64,17 +70,19 @@ export async function getTrainingStatus() {
 
   // Fast path on Windows ServerPC: read continuous-mode.json & training-status.json directly
   if (process.platform === "win32") {
+    const contPath = getLocalContinuousModePath();
+    const statusPath = getLocalTrainingStatusPath();
     try {
-      if (existsSync(LOCAL_CONTINUOUS_MODE_PATH)) {
-        const cm = JSON.parse(readFileSync(LOCAL_CONTINUOUS_MODE_PATH, "utf8"));
+      if (existsSync(contPath)) {
+        const cm = JSON.parse(readFileSync(contPath, "utf8"));
         if (cm?.continuousEnabled === true) {
           return { active: true, state: "running", stage: "continuous" };
         }
       }
     } catch {}
     try {
-      if (existsSync(LOCAL_TRAINING_STATUS_PATH)) {
-        const ts = JSON.parse(readFileSync(LOCAL_TRAINING_STATUS_PATH, "utf8"));
+      if (existsSync(statusPath)) {
+        const ts = JSON.parse(readFileSync(statusPath, "utf8"));
         syncActiveModelFromStatus(ts);
         if (ts?.continuousEnabled === true) {
           return { active: true, state: "running", stage: String(ts?.stage || "continuous") };

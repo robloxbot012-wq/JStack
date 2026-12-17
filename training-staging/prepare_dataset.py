@@ -26,6 +26,12 @@ except ImportError:
     def update_status(path: str, **fields: Any) -> Dict[str, Any]:
         return {}
 
+def _training_dir() -> Path:
+    return Path(os.environ.get("LOCAL_AIDE_TRAINING_DIR") or r"A:\qwen4-lora")
+
+
+TRAINING_DIR = _training_dir()
+
 DEFAULT_SYSTEM_PROMPT = (
     "You are Local Aide, a concise, accurate local coding and engineering assistant."
 )
@@ -227,7 +233,7 @@ def extract_fields(obj: Any) -> Optional[Tuple[str, str, str, str]]:
     if "prompt" in obj and "response" in obj:
         prompt = obj.get("prompt")
         response = obj.get("response")
-        sys_prompt = obj.get("systemPrompt") or obj.get("system_prompt") or ""
+        sys_prompt = obj.get("systemPrompt") or obj.get("system_prompt") or obj.get("system") or ""
         if not isinstance(prompt, str) or not isinstance(response, str):
             return None
         if not isinstance(sys_prompt, str):
@@ -268,6 +274,7 @@ def write_jsonl(path: Path, rows: Iterable[Dict[str, Any]]) -> int:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    training_dir = _training_dir()
     parser = argparse.ArgumentParser(
         description="Merge, redact, deduplicate, and filter datasets into ChatML train/holdout JSONL."
     )
@@ -278,22 +285,22 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument(
         "--inbox-dir",
-        default=r"A:\qwen4-lora\datasets\inbox",
+        default=str(training_dir / "datasets" / "inbox"),
         help="Directory containing extra inbox *.jsonl files",
     )
     parser.add_argument(
         "--distilled-dir",
-        default=r"A:\qwen4-lora\datasets\distilled",
+        default=str(training_dir / "datasets" / "distilled"),
         help="Directory containing curated/distilled *.jsonl files",
     )
     parser.add_argument(
         "--out-dir",
-        default=r"A:\qwen4-lora\datasets",
+        default=str(training_dir / "datasets"),
         help="Output directory for train.jsonl and holdout.jsonl",
     )
     parser.add_argument(
         "--trained-hashes",
-        default=r"A:\qwen4-lora\state\trained_hashes.txt",
+        default=str(training_dir / "state" / "trained_hashes.txt"),
         help="File storing SHA256 hashes of already-trained samples",
     )
     parser.add_argument(
@@ -325,7 +332,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument(
         "--status-file",
-        default=r"A:\qwen4-lora\state\training-status.json",
+        default=str(training_dir / "state" / "training-status.json"),
         help="Path to training status JSON file for progress updates",
     )
     args = parser.parse_args(argv)

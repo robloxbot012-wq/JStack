@@ -128,4 +128,49 @@ public sealed class FitStatusParsingTests
         Assert.Single(series.CorrectionMarkers);
         Assert.Equal(42, series.CorrectionMarkers[0].GlobalIndex);
     }
+
+    [Fact]
+    public void ParseTrainingStatusTolerant_ParsesEvalV2MetricsAndCategories()
+    {
+        string raw = @"
+        {
+          ""state"": ""evaluating"",
+          ""evalSchemaVersion"": 2,
+          ""testingLoss"": 0.5812,
+          ""freshTestingLoss"": 0.5944,
+          ""microTestingLoss"": 0.6120,
+          ""testingLossCi95"": 0.0052,
+          ""testingLossPairedSe"": 0.00265,
+          ""testingLossPairedZ"": -2.84,
+          ""anchorFreshDrift"": 0.0132,
+          ""anchorFreshDriftEma"": 0.0110,
+          ""auditTestingLoss"": 0.5780,
+          ""liveAuditTestingLoss"": 0.5920,
+          ""auditPairedSe"": 0.0024,
+          ""auditPairedZ"": -5.83,
+          ""testingLossCategories"": {
+            ""coding"": { ""category"": ""coding"", ""count"": 16, ""macroLoss"": 0.541, ""microLoss"": 0.552, ""weight"": 0.25 },
+            ""local_aide"": { ""count"": 8, ""macroLoss"": 0.492, ""microLoss"": 0.498, ""weight"": 0.20 },
+            ""bad_entry"": ""not-an-object""
+          }
+        }";
+
+        var ts = LanStatsServer.ParseTrainingStatusTolerant(raw);
+        Assert.Equal(2, ts.EvalSchemaVersion);
+        Assert.Equal(0.5812, ts.TestingLoss);
+        Assert.Equal(0.5944, ts.FreshTestingLoss);
+        Assert.Equal(0.6120, ts.MicroTestingLoss);
+        Assert.Equal(0.0052, ts.TestingLossCi95);
+        Assert.Equal(0.00265, ts.TestingLossPairedSe);
+        Assert.Equal(-2.84, ts.TestingLossPairedZ);
+        Assert.Equal(0.0132, ts.AnchorFreshDrift);
+        Assert.Equal(0.5780, ts.AuditTestingLoss);
+        Assert.Equal(0.5920, ts.LiveAuditTestingLoss);
+        Assert.Equal(0.0024, ts.AuditPairedSe);
+        Assert.Equal(-5.83, ts.AuditPairedZ);
+        Assert.Equal(2, ts.TestingLossCategories.Count);
+        Assert.Equal(0.541, ts.TestingLossCategories["coding"].MacroLoss);
+        Assert.Equal("local_aide", ts.TestingLossCategories["local_aide"].Category);
+        Assert.Equal(0.492, ts.TestingLossCategories["local_aide"].MacroLoss);
+    }
 }

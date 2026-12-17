@@ -1,15 +1,16 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { STATE_DIR } from "./runtime-config.mjs";
+import { isTestIsolated, resolveStateDir, writeFileAtomic } from "./runtime-config.mjs";
 
 const MAX_LINES = 500;
 const TRIM_AT = 650;
 
 function auditFilePath() {
-  return process.env.LOCAL_AIDE_BLOCKS_FILE || join(STATE_DIR, "hook-blocks.jsonl");
+  return process.env.LOCAL_AIDE_BLOCKS_FILE || join(resolveStateDir(), "hook-blocks.jsonl");
 }
 
 export function logHookBlock({ hook = "", platform = "", tool = "", target = "", reason = "" } = {}) {
+  if (isTestIsolated(process.env.LOCAL_AIDE_BLOCKS_FILE)) return;
   try {
     const p = auditFilePath();
     mkdirSync(dirname(p), { recursive: true });
@@ -26,7 +27,7 @@ export function logHookBlock({ hook = "", platform = "", tool = "", target = "",
       const text = readFileSync(p, "utf8");
       const lines = text.split(/\r?\n/).filter(Boolean);
       if (lines.length > TRIM_AT) {
-        writeFileSync(p, lines.slice(-MAX_LINES).join("\n") + "\n", "utf8");
+        writeFileAtomic(p, lines.slice(-MAX_LINES).join("\n") + "\n");
       }
     }
   } catch {}

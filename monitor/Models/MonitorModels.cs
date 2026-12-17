@@ -117,6 +117,19 @@ public sealed class TrainingStatus
     [JsonPropertyName("baseTestingLoss")] public double? BaseTestingLoss { get; set; }
     [JsonPropertyName("bestTestingLoss")] public double? BestTestingLoss { get; set; }
     [JsonPropertyName("liveTestingLoss")] public double? LiveTestingLoss { get; set; }
+    [JsonPropertyName("freshTestingLoss")] public double? FreshTestingLoss { get; set; }
+    [JsonPropertyName("microTestingLoss")] public double? MicroTestingLoss { get; set; }
+    [JsonPropertyName("testingLossCi95")] public double? TestingLossCi95 { get; set; }
+    [JsonPropertyName("testingLossPairedSe")] public double? TestingLossPairedSe { get; set; }
+    [JsonPropertyName("testingLossPairedZ")] public double? TestingLossPairedZ { get; set; }
+    [JsonPropertyName("anchorFreshDrift")] public double? AnchorFreshDrift { get; set; }
+    [JsonPropertyName("anchorFreshDriftEma")] public double? AnchorFreshDriftEma { get; set; }
+    [JsonPropertyName("testingLossCategories")] public Dictionary<string, TestingLossCategoryModel> TestingLossCategories { get; set; } = new();
+    [JsonPropertyName("auditTestingLoss")] public double? AuditTestingLoss { get; set; }
+    [JsonPropertyName("liveAuditTestingLoss")] public double? LiveAuditTestingLoss { get; set; }
+    [JsonPropertyName("auditPairedSe")] public double? AuditPairedSe { get; set; }
+    [JsonPropertyName("auditPairedZ")] public double? AuditPairedZ { get; set; }
+    [JsonPropertyName("evalSchemaVersion")] public int EvalSchemaVersion { get; set; } = 1;
     [JsonPropertyName("testingLossHistory")] public List<double> TestingLossHistory { get; set; } = new();
     [JsonPropertyName("testingLossStepIndices")] public List<int> TestingLossStepIndices { get; set; } = new();
     [JsonPropertyName("testRows")] public int TestRows { get; set; }
@@ -128,6 +141,17 @@ public sealed class TrainingStatus
     [JsonPropertyName("reuseFraction")] public double? ReuseFraction { get; set; }
     [JsonPropertyName("fit")] public FitStatusModel? Fit { get; set; }
     [JsonPropertyName("fitTimeline")] public List<FitTimelinePointModel> FitTimeline { get; set; } = new();
+}
+
+public sealed class TestingLossCategoryModel
+{
+    [JsonPropertyName("category")] public string Category { get; set; } = "";
+    [JsonPropertyName("count")] public int Count { get; set; }
+    [JsonPropertyName("macroLoss")] public double MacroLoss { get; set; }
+    [JsonPropertyName("microLoss")] public double MicroLoss { get; set; }
+    [JsonPropertyName("weight")] public double Weight { get; set; }
+    [JsonPropertyName("pairedDelta")] public double? PairedDelta { get; set; }
+    [JsonPropertyName("pairedSe")] public double? PairedSe { get; set; }
 }
 
 public sealed class FitSignalsModel

@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeSubmitPrompt": [
+      {
+        "command": "\"{{NODE_EXE}}\" \"{{LOCAL_AIDE_DIR}}/scripts/guard-read-hook.mjs\" --platform cursor --mode optout",
+        "timeout": 3
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": "\"{{NODE_EXE}}\" \"{{LOCAL_AIDE_DIR}}/scripts/guard-read-hook.mjs\" --platform cursor",
+        "matcher": "^Read$",
+        "timeout": 5
+      },
+      {
+        "command": "\"{{NODE_EXE}}\" \"{{LOCAL_AIDE_DIR}}/scripts/guard-write-hook.mjs\" --platform cursor",
+        "matcher": "^(Write|StrReplace|Edit|EditNotebook)$",
+        "timeout": 5
+      },
+      {
+        "command": "\"{{NODE_EXE}}\" \"{{LOCAL_AIDE_DIR}}/scripts/guard-swarm-hook.mjs\" --platform cursor",
+        "matcher": "^Task$",
+        "timeout": 5
+      },
+      {
+        "command": "\"{{NODE_EXE}}\" \"{{LOCAL_AIDE_DIR}}/scripts/guard-command-hook.mjs\" --platform cursor",
+        "matcher": "^(Shell|Grep|Glob)$",
+        "timeout": 5
+      }
+    ],
+    "subagentStart": [
+      {
+        "command": "\"{{NODE_EXE}}\" \"{{LOCAL_AIDE_DIR}}/scripts/guard-swarm-hook.mjs\" --platform cursor",
+        "timeout": 5
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "\"{{NODE_EXE}}\" \"{{LOCAL_AIDE_DIR}}/scripts/track-local-call.mjs\"",
+        "matcher": "local_|Shell|CallMcpTool|MCP|mcp_",
+        "timeout": 3
+      }
+    ]
+  }
+}

@@ -9,7 +9,6 @@ set -euo pipefail
 
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_DIR="${LOCAL_AIDE_DIR:-$HOME/.local-aide}"
-CURSOR_DIR="$HOME/.cursor"
 NODE_BIN="$(command -v node || true)"
 
 if [ -z "$NODE_BIN" ]; then
@@ -17,81 +16,52 @@ if [ -z "$NODE_BIN" ]; then
   exit 1
 fi
 
-mkdir -p "$INSTALL_DIR/scripts" "$INSTALL_DIR/state" "$CURSOR_DIR/rules" "$CURSOR_DIR/agents"
-cp -f "$SRC_DIR/scripts/"*.mjs "$INSTALL_DIR/scripts/"
+NODE_MAJOR="$("$NODE_BIN" -p 'Number(process.versions.node.split(".")[0])')"
+if [ "${NODE_MAJOR:-0}" -lt 18 ]; then
+  echo "local-aide: Node.js >= 18 is required (found $("$NODE_BIN" -v))." >&2
+  exit 1
+fi
+
+mkdir -p "$INSTALL_DIR/scripts" "$INSTALL_DIR/state" "$INSTALL_DIR/hooks" "$INSTALL_DIR/rules" "$INSTALL_DIR/agents" "$INSTALL_DIR/skills/local-aide" "$INSTALL_DIR/device-modes" "$INSTALL_DIR/monitor"
+
+# Copy runtime scripts (excluding test verify-* scripts)
+for f in "$SRC_DIR/scripts/"*.mjs; do
+  base="$(basename "$f")"
+  case "$base" in
+    verify-*|run-all-verify.mjs) continue ;;
+  esac
+  cp -f "$f" "$INSTALL_DIR/scripts/$base"
+done
+
+for f in swarm-config.json mirror-manifest.json config.example.json README.md; do
+  [ -f "$SRC_DIR/$f" ] && cp -f "$SRC_DIR/$f" "$INSTALL_DIR/$f"
+done
+[ -f "$SRC_DIR/monitor/verify-mirror.mjs" ] && cp -f "$SRC_DIR/monitor/verify-mirror.mjs" "$INSTALL_DIR/monitor/verify-mirror.mjs"
+[ -d "$SRC_DIR/hooks" ] && cp -f "$SRC_DIR/hooks/"*.json "$INSTALL_DIR/hooks/" 2>/dev/null || true
+[ -d "$SRC_DIR/rules" ] && cp -f "$SRC_DIR/rules/"* "$INSTALL_DIR/rules/" 2>/dev/null || true
+[ -d "$SRC_DIR/agents" ] && cp -f "$SRC_DIR/agents/"* "$INSTALL_DIR/agents/" 2>/dev/null || true
+[ -d "$SRC_DIR/skills/local-aide" ] && cp -f "$SRC_DIR/skills/local-aide/"* "$INSTALL_DIR/skills/local-aide/" 2>/dev/null || true
+[ -d "$SRC_DIR/device-modes" ] && cp -f "$SRC_DIR/device-modes/"* "$INSTALL_DIR/device-modes/" 2>/dev/null || true
 
 if [ -n "${LOCAL_AIDE_URL:-}" ]; then
-  cat > "$INSTALL_DIR/config.json" <<EOF
-{
-  "remoteUrl": "${LOCAL_AIDE_URL}",
-  "remoteToken": "${LOCAL_AIDE_TOKEN:-}"
-}
-EOF
+  "$NODE_BIN" -e '
+const fs = require("fs");
+const [cfgPath, url, token] = process.argv.slice(1);
+const data = { remoteUrl: url, remoteToken: token };
+fs.writeFileSync(cfgPath, JSON.stringify(data, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
+' "$INSTALL_DIR/config.json" "${LOCAL_AIDE_URL}" "${LOCAL_AIDE_TOKEN:-}"
   chmod 600 "$INSTALL_DIR/config.json"
 fi
 
-# Merge/write ~/.cursor/mcp.json
-"$NODE_BIN" -e '
-const fs = require("fs");
-const path = process.argv[1];
-const nodeBin = process.argv[2];
-const mcpScript = process.argv[3];
-let cfg = {};
-try { cfg = JSON.parse(fs.readFileSync(path, "utf8")); } catch {}
-cfg.mcpServers = cfg.mcpServers || {};
-cfg.mcpServers["local-aide"] = { command: nodeBin, args: [mcpScript] };
-fs.writeFileSync(path, JSON.stringify(cfg, null, 2) + "\n", "utf8");
-' "$CURSOR_DIR/mcp.json" "$NODE_BIN" "$INSTALL_DIR/scripts/local-aide-mcp.mjs"
+# Idempotently merge Cursor & Antigravity configs (BOM-free, preserves third-party hooks & MCP servers)
+"$NODE_BIN" "$INSTALL_DIR/scripts/install-config.mjs" --root "$INSTALL_DIR" --node "$NODE_BIN" --cursor-dir "$HOME/.cursor"
 
-# Write portable ~/.cursor/hooks.json
-cat > "$CURSOR_DIR/hooks.json" <<EOF
-{
-  "version": 1,
-  "hooks": {
-    "beforeSubmitPrompt": [
-      {
-        "command": "\"$NODE_BIN\" \"$INSTALL_DIR/scripts/guard-read-hook.mjs\" --platform cursor --mode optout",
-        "timeout": 3
-      }
-    ],
-    "preToolUse": [
-      {
-        "command": "\"$NODE_BIN\" \"$INSTALL_DIR/scripts/guard-read-hook.mjs\" --platform cursor",
-        "matcher": "^Read$",
-        "timeout": 5
-      },
-      {
-        "command": "\"$NODE_BIN\" \"$INSTALL_DIR/scripts/guard-write-hook.mjs\" --platform cursor",
-        "matcher": "^(Write|StrReplace|Edit|EditNotebook)$",
-        "timeout": 5
-      },
-      {
-        "command": "\"$NODE_BIN\" \"$INSTALL_DIR/scripts/guard-swarm-hook.mjs\" --platform cursor",
-        "matcher": "^Task$",
-        "timeout": 5
-      },
-      {
-        "command": "\"$NODE_BIN\" \"$INSTALL_DIR/scripts/guard-command-hook.mjs\" --platform cursor",
-        "matcher": "^(Shell|Grep|Glob)$",
-        "timeout": 5
-      }
-    ],
-    "subagentStart": [
-      {
-        "command": "\"$NODE_BIN\" \"$INSTALL_DIR/scripts/guard-swarm-hook.mjs\" --platform cursor",
-        "timeout": 5
-      }
-    ],
-    "postToolUse": [
-      {
-        "command": "\"$NODE_BIN\" \"$INSTALL_DIR/scripts/track-local-call.mjs\"",
-        "matcher": "local_|Shell|CallMcpTool|MCP|mcp_",
-        "timeout": 3
-      }
-    ]
-  }
-}
-EOF
+# Verify installation offline
+"$NODE_BIN" "$INSTALL_DIR/scripts/doctor.mjs" --offline || true
 
-echo "local-aide installed cleanly into $INSTALL_DIR (node=$NODE_BIN)"
-echo "Cursor MCP + hooks configured in $CURSOR_DIR"
+echo "local-aide installed into $INSTALL_DIR"
+if [ -n "${LOCAL_AIDE_URL:-}" ]; then
+  echo "  Remote HTTPS gateway configured: ${LOCAL_AIDE_URL}"
+else
+  echo "  Offline zero-LLM AST/search mode active (set LOCAL_AIDE_URL + LOCAL_AIDE_TOKEN for remote ServerPC qwen4)."
+fi

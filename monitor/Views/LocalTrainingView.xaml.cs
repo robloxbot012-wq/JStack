@@ -98,8 +98,11 @@ public partial class LocalTrainingView : UserControl
 
         string baseTestStr = refBaseTest.HasValue ? $"{refBaseTest.Value:0.000}" : "—";
         string bestTestStr = bestTestLoss.HasValue ? $"{bestTestLoss.Value:0.000}" : "—";
+        string ciStr = ts.TestingLossCi95.HasValue ? $" ±{ts.TestingLossCi95.Value:0.000}" : "";
         string testRowsStr = ts.TestRows > 0 ? $"{ts.TestRows} tests" : "frozen test";
-        TrainKpiTestLossSub.Text = $"Base {baseTestStr} → Best {bestTestStr} • {testRowsStr}";
+        TrainKpiTestLossSub.Text = ts.FreshTestingLoss.HasValue
+            ? $"Best {bestTestStr}{ciStr} • Fresh {ts.FreshTestingLoss.Value:0.000}"
+            : $"Base {baseTestStr} → Best {bestTestStr}{ciStr} • {testRowsStr}";
 
         double pct = Math.Clamp(ts.ProgressPct, 0, 100);
         if (pct <= 0.01 && ts.DownloadTotalGb > 0 && ts.Step == 0)
@@ -527,11 +530,54 @@ public partial class LocalTrainingView : UserControl
                 : ((ts.CurrentIntelligenceScore.Value - ts.BaseIntelligenceScore.Value) < -0.05 ? accentAmber : accentBlue))
             : textSecondary;
 
+        string freshDetail = "—";
+        Brush freshBrush = textSecondary;
+        if (ts.FreshTestingLoss.HasValue)
+        {
+            string driftPart = ts.AnchorFreshDrift.HasValue
+                ? $" (drift {(ts.AnchorFreshDrift.Value >= 0 ? "+" : "")}{ts.AnchorFreshDrift.Value:0.000})"
+                : "";
+            freshDetail = $"{ts.FreshTestingLoss.Value:0.000}{driftPart}";
+            freshBrush = ts.AnchorFreshDrift.HasValue && ts.AnchorFreshDrift.Value > 0.035
+                ? accentAmber
+                : accentCyan;
+        }
+
+        string catDetail = FormatTestingLossCategories(ts.TestingLossCategories);
+        Brush catBrush = catDetail == "—" ? textSecondary : textPrimary;
+
+        string auditDetail = "—";
+        Brush auditBrush = textSecondary;
+        if (ts.LiveAuditTestingLoss.HasValue || ts.AuditTestingLoss.HasValue)
+        {
+            string liveAud = ts.LiveAuditTestingLoss.HasValue ? $"{ts.LiveAuditTestingLoss.Value:0.000}" : "—";
+            string candAud = ts.AuditTestingLoss.HasValue ? $"{ts.AuditTestingLoss.Value:0.000}" : "—";
+            if (ts.LiveAuditTestingLoss.HasValue && ts.AuditTestingLoss.HasValue && Math.Abs(ts.AuditTestingLoss.Value - ts.LiveAuditTestingLoss.Value) > 1e-6)
+            {
+                string sePart = ts.AuditPairedSe.HasValue ? $"±{ts.AuditPairedSe.Value * 1.96:0.000}" : "";
+                string zPart = ts.AuditPairedZ.HasValue ? $"z={ts.AuditPairedZ.Value:+0.0;-0.0}" : "";
+                string paren = string.Join(", ", new[] { sePart, zPart }.Where(x => !string.IsNullOrEmpty(x)));
+                auditDetail = string.IsNullOrEmpty(paren)
+                    ? $"Live {liveAud} → Cand {candAud}"
+                    : $"Live {liveAud} → Cand {candAud} ({paren})";
+                double deltaAud = ts.AuditTestingLoss.Value - ts.LiveAuditTestingLoss.Value;
+                auditBrush = deltaAud < -0.002 ? accentGreen : (deltaAud > 0.005 ? accentAmber : textPrimary);
+            }
+            else
+            {
+                auditDetail = $"Live {liveAud} (sealed)";
+                auditBrush = accentBlue;
+            }
+        }
+
         AddDetailRow("Continuous Mode", contModeStr, ts.ContinuousEnabled ? accentGreen : (ts.StopRequested ? accentAmber : textSecondary), true);
         AddDetailRow("Base Model", baseModel, baseModel == "—" ? textSecondary : textPrimary, true);
         AddDetailRow("LoRA Config", loraCfg, loraCfg == "—" ? textSecondary : textPrimary, true);
         AddDetailRow("Streaming & Test", ts.TestRows > 0 ? $"{datasetStr} • {ts.TestRows} frozen test" : datasetStr, datasetStr == "—" && ts.TestRows == 0 ? textSecondary : textPrimary, true);
         AddDetailRow("Testing Loss", testLossDetail, ts.TestingLoss.HasValue ? accentCyan : textSecondary, true);
+        AddDetailRow("Fresh Unseen (32)", freshDetail, freshBrush, true);
+        AddDetailRow("Test Categories", catDetail, catBrush, true);
+        AddDetailRow("Blind Audit (128)", auditDetail, auditBrush, true);
         AddDetailRow("Fit Verdict", fitSummary, ts.Fit != null ? (Brush)FindResource(ts.Fit.State.ToLowerInvariant() switch { "healthy" => "FitHealthy", "overfitting" => "FitOverfit", "underfitting" => "FitUnderfit", "plateau" => "FitPlateau", _ => "FitWarming" }) : textSecondary, true);
         AddDetailRow("Auto-Controller", ctrlSummary, ctrlSummary == "—" ? textSecondary : textPrimary, true);
         AddDetailRow("Candidate Version", candidateVer, candidateVer == "—" ? textSecondary : accentPurple, true);
@@ -649,6 +695,28 @@ public partial class LocalTrainingView : UserControl
             "eval_and_promote" or "evaluating" or "finalize" or "promote" => 5,
             _ => 0
         };
+    }
+
+    private static string FormatTestingLossCategories(Dictionary<string, TestingLossCategoryModel>? categories)
+    {
+        if (categories == null || categories.Count == 0) return "—";
+        var order = new (string Key, string Label)[]
+        {
+            ("coding", "Code"),
+            ("reasoning", "Reason"),
+            ("science", "Sci"),
+            ("general", "Gen"),
+            ("local_aide", "Local"),
+        };
+        var parts = new List<string>();
+        foreach (var (key, label) in order)
+        {
+            if (categories.TryGetValue(key, out var st) && st != null && st.Count > 0)
+            {
+                parts.Add($"{label} {st.MacroLoss:0.00}");
+            }
+        }
+        return parts.Count > 0 ? string.Join(" • ", parts) : "—";
     }
 
     private static string FormatLearningRate(double? lr)

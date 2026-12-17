@@ -13,7 +13,9 @@ param(
     [switch]$Staged,
     [string]$Command = '',
     [string]$Cwd = '.',
-    [switch]$StdinJson
+    [switch]$StdinJson,
+    [switch]$Doctor,
+    [switch]$Offline
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,10 +23,43 @@ $ProgressPreference = 'SilentlyContinue'
 $utf8 = New-Object System.Text.UTF8Encoding $false
 [Console]::OutputEncoding = $utf8
 $OutputEncoding = $utf8
-$Port = 11434
-$Model = 'qwen4-35b-a3b:iq4xs'
+
+if ($Doctor) {
+    $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+    $nodeExe = if ($nodeCmd) { $nodeCmd.Source } else { Join-Path $env:USERPROFILE '.grok\tools\node-v22.22.0-win-x64\node.exe' }
+    $docArgs = @((Join-Path $PSScriptRoot 'scripts\doctor.mjs'))
+    if ($Offline) { $docArgs += '--offline' }
+    & $nodeExe @docArgs
+    exit $LASTEXITCODE
+}
+
+$UserConfig = $null
+$UserConfigPath = Join-Path $PSScriptRoot 'config.json'
+if (Test-Path -LiteralPath $UserConfigPath) {
+    try { $UserConfig = Get-Content -LiteralPath $UserConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $UserConfig = $null }
+}
+
+$Port = if ($UserConfig -and $UserConfig.ollamaPort) { [int]$UserConfig.ollamaPort } else { 11434 }
+$Model = if ($env:LOCAL_AIDE_MODEL) { $env:LOCAL_AIDE_MODEL } elseif ($UserConfig -and $UserConfig.model) { [string]$UserConfig.model } else { 'qwen4-35b-a3b:iq4xs' }
 $ConnectMs = 1000
 $MaxSlots = 4
+
+function Get-CircuitBreakerReason {
+    if ($env:LOCAL_AIDE_IGNORE_CIRCUIT -eq '1') { return $null }
+    if ($env:LOCAL_AIDE_FORCE_CIRCUIT -eq '1') { return 'circuit-breaker open (forced test)' }
+    $cbFile = if ($env:LOCAL_AIDE_CIRCUIT_FILE) { $env:LOCAL_AIDE_CIRCUIT_FILE } else { Join-Path (Join-Path $PSScriptRoot 'state') 'circuit-breaker.json' }
+    if (-not (Test-Path -LiteralPath $cbFile)) { return $null }
+    try {
+        $cb = Get-Content -LiteralPath $cbFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        $remMs = [long]$cb.openUntilMs - $nowMs
+        if ($remMs -gt 0) {
+            $remSec = [Math]::Max(1, [int][Math]::Ceiling($remMs / 1000.0))
+            return "circuit-breaker open (${remSec}s remaining: $($cb.lastError))"
+        }
+    } catch {}
+    return $null
+}
 
 function Fail([int]$Code, [string]$Message) {
     [Console]::Error.WriteLine("local-aide: $Message")
@@ -155,19 +190,48 @@ function Get-TrainingActiveReason {
     return $null
 }
 
+$cbReason = Get-CircuitBreakerReason
+if ($cbReason) {
+    Fail 1 $cbReason
+}
+
+$LanHosts = @()
+if ($UserConfig -and $UserConfig.hosts) {
+    foreach ($h in $UserConfig.hosts) {
+        $hs = ([string]$h).Trim()
+        if ($hs -and ($LanHosts -notcontains $hs)) { $LanHosts += $hs }
+    }
+}
+foreach ($h in @('127.0.0.1', '192.168.137.1', '192.168.1.29')) {
+    if ($LanHosts -notcontains $h) { $LanHosts += $h }
+}
+
 $HostAddr = 'offline'
 $IsLocalHost = $false
-if (Test-TcpPort '127.0.0.1' $Port 300) {
-    $IsLocalHost = $true
-    $HostAddr = '127.0.0.1'
-} elseif (Test-TcpPort '192.168.137.1' $Port $ConnectMs) {
-    $HostAddr = '192.168.137.1'
-} elseif (Test-TcpPort '192.168.1.29' $Port $ConnectMs) {
-    $HostAddr = '192.168.1.29'
-} elseif (Test-TcpPort '100.68.207.44' $Port $ConnectMs) {
-    $HostAddr = '100.68.207.44'
+$RemoteBearerToken = ''
+if ($env:LOCAL_AIDE_FORCE_REMOTE -ne '1') {
+    foreach ($cand in $LanHosts) {
+        $tmo = if ($cand -eq '127.0.0.1') { 300 } else { $ConnectMs }
+        if (Test-TcpPort $cand $Port $tmo) {
+            $HostAddr = $cand
+            if ($cand -eq '127.0.0.1') { $IsLocalHost = $true }
+            break
+        }
+    }
 }
-$Url = "http://${HostAddr}:${Port}/api/chat"
+if ($HostAddr -eq 'offline') {
+    $remUrl = if ($env:LOCAL_AIDE_URL) { $env:LOCAL_AIDE_URL.Trim().TrimEnd('/') } elseif ($UserConfig -and $UserConfig.remoteUrl) { ([string]$UserConfig.remoteUrl).Trim().TrimEnd('/') } else { '' }
+    $remTok = if ($env:LOCAL_AIDE_TOKEN) { $env:LOCAL_AIDE_TOKEN.Trim() } elseif ($UserConfig -and $UserConfig.remoteToken) { ([string]$UserConfig.remoteToken).Trim() } else { '' }
+    if ($remUrl -match '^https?://') {
+        $HostAddr = ([Uri]$remUrl).Host
+        $Url = "$remUrl/api/chat"
+        $RemoteBearerToken = $remTok
+    } else {
+        $Url = "http://offline:${Port}/api/chat"
+    }
+} else {
+    $Url = "http://${HostAddr}:${Port}/api/chat"
+}
 $TelemetryPort = 11435
 $JobId = [Guid]::NewGuid().ToString('N').Substring(0, 12)
 $JobStartUtc = [DateTimeOffset]::UtcNow
@@ -642,6 +706,7 @@ function Invoke-Completion([string]$BodyJson, [int]$TimeoutMs) {
     $request.Method = 'POST'
     $request.ContentType = 'application/json; charset=utf-8'
     $request.Accept = 'application/json'
+    if ($RemoteBearerToken) { $request.Headers.Add('Authorization', "Bearer $RemoteBearerToken") }
     $request.Timeout = $TimeoutMs
     $request.ReadWriteTimeout = [Math]::Min($TimeoutMs, 60000)
     $request.Proxy = $null
@@ -690,6 +755,7 @@ function Invoke-StreamingCompletion([string]$BodyJson, [int]$TimeoutMs) {
     $request.Method = 'POST'
     $request.ContentType = 'application/json; charset=utf-8'
     $request.Accept = 'application/x-ndjson'
+    if ($RemoteBearerToken) { $request.Headers.Add('Authorization', "Bearer $RemoteBearerToken") }
     $request.Timeout = $TimeoutMs
     $request.ReadWriteTimeout = [Math]::Min($TimeoutMs, 60000)
     $request.Proxy = $null
@@ -896,12 +962,14 @@ if ($parsed.ContainsKey('eval_duration') -and [double]$parsed['eval_duration'] -
     $tps = [Math]::Round($cTok / $genSw.Elapsed.TotalSeconds, 2)
 }
 $plainSummary = Get-PlainEnglishSummary $Prompt $ModeTag $taskSummary
-try {
-    if (-not (Test-Path -LiteralPath $cacheDir)) { New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null }
-    Set-Content -LiteralPath $cacheFile -Value $text -Encoding UTF8 -NoNewline
-    $metaJson = $serializer.Serialize(@{ promptTokens = $pTok; completionTokens = $cTok; summary = $plainSummary })
-    Set-Content -LiteralPath $cacheMetaFile -Value $metaJson -Encoding UTF8 -NoNewline
-} catch { }
+if ($env:LOCAL_AIDE_TEST -ne '1') {
+    try {
+        if (-not (Test-Path -LiteralPath $cacheDir)) { New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null }
+        [System.IO.File]::WriteAllText($cacheFile, $text, $utf8)
+        $metaJson = $serializer.Serialize(@{ promptTokens = $pTok; completionTokens = $cTok; summary = $plainSummary })
+        [System.IO.File]::WriteAllText($cacheMetaFile, $metaJson, $utf8)
+    } catch { }
+}
 Write-UsageLog $ModeTag $bytes $replyBytes
 Write-TelemetryRecord @{
     ts               = [DateTimeOffset]::UtcNow.ToString('o')

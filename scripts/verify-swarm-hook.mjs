@@ -1,22 +1,65 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
+const __dirname = dirname(fileURLToPath(import.meta.url));
 const node = process.execPath;
-const hook = "C:\\Users\\Jaydon\\local-aide\\scripts\\guard-swarm-hook.mjs";
-const tracker = "C:\\Users\\Jaydon\\local-aide\\scripts\\track-local-call.mjs";
-const sessionsDir = "C:\\Users\\Jaydon\\local-aide\\state\\sessions";
+const hook = join(__dirname, "guard-swarm-hook.mjs");
+const tracker = join(__dirname, "track-local-call.mjs");
+const testStateDir = mkdtempSync(join(tmpdir(), "verify-swarm-state-"));
+const sessionsDir = join(testStateDir, "sessions");
 const convId = `verify-swarm-${Date.now()}`;
 const metaConvId = `${convId}-meta`;
 const cursorConvId = `${convId}-cursor`;
 const statusOnlyConvId = `${convId}-status`;
-const tmpTranscript = join("C:\\Users\\Jaydon\\local-aide\\state", `${convId}-transcript.jsonl`);
+const tmpTranscript = join(testStateDir, `${convId}-transcript.jsonl`);
+
+// Spin up an out-of-process stub Ollama server so execFileSync calls never deadlock the stub event loop
+const stubCode = `
+const http = require("http");
+const s = http.createServer((req, res) => {
+  if (req.url && req.url.startsWith("/api/tags")) {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ models: [{ name: "qwen4-35b-a3b:iq4xs" }] }));
+    return;
+  }
+  res.writeHead(404);
+  res.end();
+});
+s.listen(0, "127.0.0.1", () => process.stdout.write(String(s.address().port) + "\\n"));
+`;
+const stubProc = spawn(node, ["-e", stubCode], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+const stubPort = await new Promise((resolvePort, rejectPort) => {
+  let buf = "";
+  stubProc.stdout.on("data", (d) => {
+    buf += d.toString("utf8");
+    const m = buf.match(/^(\d+)\r?\n/);
+    if (m) resolvePort(Number(m[1]));
+  });
+  stubProc.once("error", rejectPort);
+  stubProc.once("exit", (c) => rejectPort(new Error(`stub exited early (${c})`)));
+});
+const stubUrl = `http://127.0.0.1:${stubPort}`;
+
+const sharedEnv = {
+  ...process.env,
+  LOCAL_AIDE_TEST: "1",
+  LOCAL_AIDE_STATE_DIR: testStateDir,
+  LOCAL_AIDE_IGNORE_QUIET: "1",
+  LOCAL_AIDE_IGNORE_TRAINING: "1",
+  LOCAL_AIDE_IGNORE_CIRCUIT: "1",
+  LOCAL_AIDE_FORCE_REMOTE: "1",
+  LOCAL_AIDE_URL: stubUrl,
+  LOCAL_AIDE_TOKEN: "unit-test-token",
+};
 
 function runHook(payload, extraArgs = []) {
   const out = execFileSync(node, [hook, ...extraArgs], {
     input: JSON.stringify(payload),
     encoding: "utf8",
-    env: { ...process.env, LOCAL_AIDE_IGNORE_QUIET: "1" },
+    env: sharedEnv,
   }).trim();
   return JSON.parse(out);
 }
@@ -25,6 +68,7 @@ function runTracker(payload) {
   execFileSync(node, [tracker], {
     input: JSON.stringify(payload),
     encoding: "utf8",
+    env: sharedEnv,
   });
 }
 
@@ -182,11 +226,6 @@ try {
   console.log("All 12 swarm-hook tests passed (Antigravity + Cursor + consolidated local_agent tracker).");
   console.log("SWARM_HOOK_VERIFIED_OK");
 } finally {
-  rmSync(tmpTranscript, { force: true });
-  for (const id of [convId, metaConvId, cursorConvId, statusOnlyConvId]) {
-    for (const ext of [".agents", ".call", ".llm", ".swarm"]) {
-      rmSync(join(sessionsDir, `${id}${ext}`), { force: true });
-    }
-  }
-  rmSync(join("C:\\Users\\Jaydon\\local-aide\\state\\optout", `${convId}-opt.flag`), { force: true });
+  try { stubProc.kill(); } catch {}
+  rmSync(testStateDir, { recursive: true, force: true });
 }

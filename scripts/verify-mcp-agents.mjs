@@ -1,12 +1,15 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
+const __dirname = dirname(fileURLToPath(import.meta.url));
 const UNIT_ONLY = process.argv.includes("--unit-only");
 const node = process.execPath;
-const mcp = "C:\\Users\\Jaydon\\local-aide\\scripts\\local-aide-mcp.mjs";
-const agentsDir = "C:\\Users\\Jaydon\\local-aide\\state\\agents";
+const mcp = join(__dirname, "local-aide-mcp.mjs");
+const testStateDir = mkdtempSync(join(tmpdir(), "mcp-agent-state-"));
+const agentsDir = join(testStateDir, "agents");
 
 function assert(cond, msg) {
   if (!cond) {
@@ -20,7 +23,13 @@ function rpc(reqs, extraEnv = {}) {
     input: reqs.map((r) => JSON.stringify(r)).join("\n") + "\n",
     encoding: "utf8",
     timeout: 65000,
-    env: { ...process.env, LOCAL_AIDE_IGNORE_QUIET: "1", ...extraEnv },
+    env: {
+      ...process.env,
+      LOCAL_AIDE_TEST: "1",
+      LOCAL_AIDE_STATE_DIR: testStateDir,
+      LOCAL_AIDE_IGNORE_QUIET: "1",
+      ...extraEnv,
+    },
   });
   return raw
     .trim()

@@ -5,10 +5,10 @@
 # A file named STOP in this folder ends the loop.
 
 $ErrorActionPreference = 'Stop'
-$Root = 'C:\Users\Jaydon\local-aide'
+$Root = $PSScriptRoot
 $Aide = Join-Path $Root 'local-aide.ps1'
-$Log = 'C:\Users\Jaydon\.grok\agent-host-daemon\daemon.log'
-$TranscriptRoot = 'C:\Users\Jaydon\.grok\agent-host-daemon\projects'
+$Log = Join-Path $env:USERPROFILE '.grok\agent-host-daemon\daemon.log'
+$TranscriptRoot = Join-Path $env:USERPROFILE '.grok\agent-host-daemon\projects'
 $Inbox = Join-Path $Root 'inbox'
 $OutDir = Join-Path $Root 'out'
 $StateDir = Join-Path $Root 'state'
@@ -41,7 +41,29 @@ $script:seq = 0
 function In-QuietHours {
     $now = [TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([DateTimeOffset]::UtcNow, 'China Standard Time')
     $minutes = $now.Hour * 60 + $now.Minute
-    return ($minutes -ge (0 * 60 + 30)) -and ($minutes -lt (6 * 60))
+    if (($minutes -ge (0 * 60 + 30)) -and ($minutes -lt (6 * 60))) { return $true }
+    # Also pause when LoRA training is active on ServerPC
+    $trainRoot = if ($env:LOCAL_AIDE_TRAINING_DIR) { $env:LOCAL_AIDE_TRAINING_DIR } else { 'A:\qwen4-lora' }
+    $contFile = Join-Path $trainRoot 'state\continuous-mode.json'
+    if (Test-Path -LiteralPath $contFile) {
+        try {
+            $cm = Get-Content -LiteralPath $contFile -Raw | ConvertFrom-Json
+            if ($cm.continuousEnabled -eq $true) { return $true }
+        } catch {}
+    }
+    $tsFile = Join-Path $trainRoot 'state\training-status.json'
+    if (Test-Path -LiteralPath $tsFile) {
+        try {
+            $ts = Get-Content -LiteralPath $tsFile -Raw | ConvertFrom-Json
+            if ($ts.continuousEnabled -eq $true) { return $true }
+            $st = ([string]$ts.state).Trim().ToLowerInvariant()
+            if (($st -eq 'running' -or $st -eq 'evaluating') -and $ts.pid) {
+                $p = Get-Process -Id ([int]$ts.pid) -ErrorAction SilentlyContinue
+                if ($null -ne $p) { return $true }
+            }
+        } catch {}
+    }
+    return $false
 }
 
 function Redact([string]$Text) {

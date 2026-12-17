@@ -1,13 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { runLocalAide } from "./local-aide-client.mjs";
+import { isTestIsolated, resolveStateDir } from "./runtime-config.mjs";
 import { getLocalAiDisabledReason } from "./training-guard.mjs";
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const ROOT_DIR = resolve(__dirname, "..");
-const STATE_DIR = join(ROOT_DIR, "state");
 
 function getArg(flag, fallback = "") {
   const idx = process.argv.indexOf(flag);
@@ -22,6 +18,14 @@ function getMultiArg(flag) {
     }
   }
   return out;
+}
+
+function assertSafeGitRef(name, label) {
+  const val = String(name || "").trim();
+  if (!val || val.startsWith("-") || /[\s\r\n\0]/.test(val)) {
+    throw new Error(`Invalid git ${label}: "${name}"`);
+  }
+  return val;
 }
 
 function runGit(repoDir, args) {
@@ -47,26 +51,18 @@ async function draftMessageWithQwen(repoDir) {
       .replace(/^["'`]+|["'`]+$/g, "")
       .trim()
       .slice(0, 72);
-    if (line) return line;
+    if (line) return { message: line, usedLlm: true };
   }
-  return "Update project files";
+  return { message: "Update project files", usedLlm: false };
 }
 
 async function main() {
   const repoDir = getArg("--repo", process.cwd());
   const action = getArg("--action", "commit_and_push").toLowerCase();
   const explicitMsg = getArg("--message", "").trim();
-  const remote = getArg("--remote", "origin").trim() || "origin";
-  const branch = getArg("--branch", "HEAD").trim() || "HEAD";
+  const remote = assertSafeGitRef(getArg("--remote", "origin") || "origin", "remote");
+  const branch = assertSafeGitRef(getArg("--branch", "HEAD") || "HEAD", "branch");
   const files = getMultiArg("--file");
-
-  const disabled = await getLocalAiDisabledReason();
-  if (disabled) {
-    process.stderr.write(
-      `local-git: Local AI disabled (${disabled}). Proceed with standard git directly.\n`
-    );
-    process.exit(1);
-  }
 
   if (action === "status") {
     const st = runGit(repoDir, ["status", "--short"]);
@@ -75,6 +71,18 @@ async function main() {
     return;
   }
 
+  const needsLlm = (action === "commit" || action === "commit_and_push") && !explicitMsg;
+  if (needsLlm) {
+    const disabled = await getLocalAiDisabledReason();
+    if (disabled) {
+      process.stderr.write(
+        `local-git: Local AI disabled (${disabled}). Pass --message or proceed with standard git directly.\n`
+      );
+      process.exit(1);
+    }
+  }
+
+  let usedLlm = false;
   const outLines = [];
   if (action === "commit" || action === "commit_and_push") {
     if (files.length > 0) {
@@ -86,7 +94,12 @@ async function main() {
     if (!stagedList) {
       outLines.push("Nothing staged to commit.");
     } else {
-      const msg = explicitMsg || (await draftMessageWithQwen(repoDir));
+      let msg = explicitMsg;
+      if (!msg) {
+        const drafted = await draftMessageWithQwen(repoDir);
+        msg = drafted.message;
+        usedLlm = drafted.usedLlm;
+      }
       const commitOut = runGit(repoDir, ["commit", "-m", msg]);
       outLines.push(`COMMITTED: ${msg}`);
       if (commitOut) outLines.push(commitOut.split(/\r?\n/)[0]);
@@ -94,18 +107,23 @@ async function main() {
   }
 
   if (action === "push" || action === "commit_and_push") {
-    const pushOut = runGit(repoDir, ["push", remote, branch]);
+    const pushOut = runGit(repoDir, ["push", "--", remote, branch]);
     outLines.push(`PUSHED: ${remote} ${branch}${pushOut ? ` (${pushOut})` : ""}`);
   }
 
   const head = runGit(repoDir, ["log", "-n", "1", "--oneline"]);
   outLines.push(`HEAD: ${head}`);
-  try {
-    mkdirSync(STATE_DIR, { recursive: true });
-    const now = new Date().toISOString();
-    writeFileSync(join(STATE_DIR, "last-call.txt"), now, "utf8");
-    writeFileSync(join(STATE_DIR, "last-llm-call.txt"), now, "utf8");
-  } catch {}
+  if (!isTestIsolated()) {
+    try {
+      const stateDir = resolveStateDir();
+      mkdirSync(stateDir, { recursive: true });
+      const now = new Date().toISOString();
+      writeFileSync(join(stateDir, "last-call.txt"), now, "utf8");
+      if (usedLlm) {
+        writeFileSync(join(stateDir, "last-llm-call.txt"), now, "utf8");
+      }
+    } catch {}
+  }
   process.stdout.write(outLines.filter(Boolean).join("\n") + "\n");
 }
 

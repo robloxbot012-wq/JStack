@@ -14,24 +14,30 @@
 
 import crypto from "node:crypto";
 import {
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
+  readSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
-import { STATE_DIR } from "./runtime-config.mjs";
+import { join, resolve } from "node:path";
+import { isTestIsolated, resolveStateDir } from "./runtime-config.mjs";
 import { getGuardBypassReason } from "./training-guard.mjs";
 import { runLocalAide } from "./local-aide-client.mjs";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const TOOL_CACHE_DIR = join(STATE_DIR, "tool-cache");
 const MAX_CACHE_FILES = 100;
 const MAX_CACHE_BYTES = 50 * 1024 * 1024;
+const MAX_TRANSCRIPT_TAIL_BYTES = 256 * 1024;
+const HOOK_DEADLINE_MS = 8500;
+
+function getToolCacheDir() {
+  return process.env.LOCAL_AIDE_TOOL_CACHE_DIR || join(resolveStateDir(), "tool-cache");
+}
 
 // Target tools to inspect
 const TARGET_TOOLS = new Set([
@@ -74,12 +80,13 @@ function sha256_12(text) {
 
 function lruPruneToolCache() {
   try {
-    if (!existsSync(TOOL_CACHE_DIR)) return;
+    const toolCacheDir = getToolCacheDir();
+    if (!existsSync(toolCacheDir)) return;
     const entries = [];
     let totalBytes = 0;
-    for (const name of readdirSync(TOOL_CACHE_DIR)) {
+    for (const name of readdirSync(toolCacheDir)) {
       if (!name.endsWith(".log")) continue;
-      const fullPath = join(TOOL_CACHE_DIR, name);
+      const fullPath = join(toolCacheDir, name);
       try {
         const st = statSync(fullPath);
         if (!st.isFile()) continue;
@@ -100,10 +107,12 @@ function lruPruneToolCache() {
 }
 
 function archiveRaw(rawText) {
+  if (isTestIsolated(process.env.LOCAL_AIDE_TOOL_CACHE_DIR)) return null;
   try {
-    mkdirSync(TOOL_CACHE_DIR, { recursive: true });
+    const toolCacheDir = getToolCacheDir();
+    mkdirSync(toolCacheDir, { recursive: true });
     const hash = sha256_12(rawText);
-    const archivePath = join(TOOL_CACHE_DIR, `${hash}.log`);
+    const archivePath = join(toolCacheDir, `${hash}.log`);
     writeFileSync(archivePath, rawText, "utf8");
     lruPruneToolCache();
     return archivePath;
@@ -162,13 +171,30 @@ function deterministicDistill(rawText, toolName, archivePath) {
   return result;
 }
 
+function readTranscriptTail(resolvedPath) {
+  const st = statSync(resolvedPath);
+  if (st.size <= MAX_TRANSCRIPT_TAIL_BYTES) {
+    return readFileSync(resolvedPath, "utf8");
+  }
+  const fd = openSync(resolvedPath, "r");
+  try {
+    const buf = Buffer.allocUnsafe(MAX_TRANSCRIPT_TAIL_BYTES);
+    const start = Math.max(0, st.size - MAX_TRANSCRIPT_TAIL_BYTES);
+    const bytesRead = readSync(fd, buf, 0, buf.length, start);
+    const text = buf.subarray(0, bytesRead).toString("utf8");
+    const firstNl = text.indexOf("\n");
+    return firstNl >= 0 ? text.slice(firstNl + 1) : text;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function extractRawFromTranscript(transcriptPath, toolCallId, stepIdx) {
   try {
     if (!transcriptPath) return null;
-    // Resolve relative paths to absolute
     const resolvedPath = resolve(transcriptPath);
     if (!existsSync(resolvedPath)) return null;
-    const content = readFileSync(resolvedPath, "utf8");
+    const content = readTranscriptTail(resolvedPath);
     const lines = content.split(/\r?\n/).filter((l) => l.trim());
 
     // Search from tail for efficiency
@@ -247,7 +273,7 @@ async function processPayload(payload) {
     return {};
   }
 
-  // Never compress narrow surgical read_file/view_file slices (<=120 lines) so edit_file gets exact verbatim lines
+  // Never compress short read_file/view_file slices or short full files (<=120 lines) so edit_file gets exact verbatim lines
   if ((toolName === "read_file" || toolName === "view_file") && !process.env.LOCAL_AIDE_POST_COMPRESS_BYTES) {
     const sLine = Number(args.StartLine ?? args.start_line_one_indexed ?? args.offset ?? 0);
     const eLine = Number(args.EndLine ?? args.end_line_one_indexed ?? 0);
@@ -278,13 +304,24 @@ async function processPayload(payload) {
     return {};
   }
 
+  // Exempt normal short source files (2..120 lines, <=16KB, not minified single-line blobs)
+  // so edit_file gets exact verbatim lines while minified blobs and large files still compress.
+  if ((toolName === "read_file" || toolName === "view_file") && !process.env.LOCAL_AIDE_POST_COMPRESS_BYTES) {
+    const rawLines = rawText.replace(/\r?\n$/, "").split(/\r?\n/);
+    const maxLineLen = rawLines.reduce((m, l) => (l.length > m ? l.length : m), 0);
+    if (rawLines.length >= 2 && rawLines.length <= 120 && maxLineLen <= 500 && Buffer.byteLength(rawText, "utf8") <= 16384) {
+      return {};
+    }
+  }
+
   // Check if already compressed
   if (isCompressed(rawText)) {
     return {};
   }
 
-  // Check size threshold
-  const thresholdBytes = Number(process.env.LOCAL_AIDE_POST_COMPRESS_BYTES || 2048);
+  // Check size threshold (guard against non-numeric env values)
+  const rawEnvBytes = Number(process.env.LOCAL_AIDE_POST_COMPRESS_BYTES);
+  const thresholdBytes = Number.isFinite(rawEnvBytes) && rawEnvBytes > 0 ? rawEnvBytes : 2048;
   const rawBytes = Buffer.byteLength(rawText, "utf8");
   if (rawBytes <= thresholdBytes) {
     return {};
@@ -299,9 +336,6 @@ async function processPayload(payload) {
 
   const rawKB = (rawBytes / 1024).toFixed(1);
 
-  // Build footer
-  const footer = `\n\n[Compressed by local-aide: ${rawKB}KB -> ; full verbatim output archived at ${archivePath}]`;
-
   // Try LLM compression unless bypassed or disabled
   let distilled = null;
   const guardBypass = await getGuardBypassReason();
@@ -313,9 +347,9 @@ async function processPayload(payload) {
         prompt: rawText.slice(0, 48000),
         systemPrompt:
           "Distill this tool output into <=350 words preserving EVERY exact file path, line number, symbol name, exit code, and error message. Drop boilerplate/noise.",
-        timeoutMs: 6000,
-        ttftMs: 4000,
-        idleStreamMs: 3000,
+        timeoutMs: 4500,
+        ttftMs: 3000,
+        idleStreamMs: 2500,
         noAutoCompact: true,
         bestEffort: true, // deterministic fallback below; a miss must not trip the breaker or log [FAILED]
         modeOverride: "post-compress",
@@ -349,19 +383,27 @@ async function processPayload(payload) {
   return { overwriteResult };
 }
 
-// Main: read stdin, process, emit result
+// Main: read stdin, process, emit result with hard fail-open watchdog
+const watchdog = setTimeout(() => {
+  process.exit(0);
+}, HOOK_DEADLINE_MS);
+if (typeof watchdog.unref === "function") watchdog.unref();
+
 let raw = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => (raw += chunk));
+process.stdin.on("error", () => process.exit(0));
 process.stdin.on("end", async () => {
   try {
     const payload = JSON.parse(raw || "{}");
     const result = await processPayload(payload);
     if (result && Object.keys(result).length > 0) {
-      process.stdout.write(JSON.stringify(result));
+      process.stdout.write(JSON.stringify(result) + "\n");
     }
-    // If empty {}, emit nothing (fail open)
   } catch {
     // Fail open on any parse/processing error
+  } finally {
+    clearTimeout(watchdog);
+    process.exit(0);
   }
 });

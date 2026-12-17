@@ -1,9 +1,15 @@
 # Runtime state, logs, caches, and secrets
 state/
 out/
+inbox/
+graphify-out/
+.cursor/
+.unlazy/
+config.json
 *.log
 *.jsonl
 !training-staging/gold.jsonl
+!training-staging/benchmarks/*.jsonl
 
 # Python caches & virtualenvs
 __pycache__/

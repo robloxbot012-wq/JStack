@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
@@ -8,14 +8,58 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const ROOT_DIR = resolve(__dirname, "..");
-export const STATE_DIR = join(ROOT_DIR, "state");
+export const PROD_STATE_DIR = join(ROOT_DIR, "state");
+export const STATE_DIR = process.env.LOCAL_AIDE_STATE_DIR
+  ? resolve(process.env.LOCAL_AIDE_STATE_DIR)
+  : PROD_STATE_DIR;
 export const CONFIG_PATH = join(ROOT_DIR, "config.json");
 
 export const DEFAULT_MODEL = "qwen4-35b-a3b:iq4xs";
 export const DEFAULT_OLLAMA_PORT = 11434;
 export const DEFAULT_MONITOR_PORT = 11435;
-export const DEFAULT_LAN_HOSTS = ["127.0.0.1", "192.168.137.1", "192.168.1.29", "100.68.207.44"];
+export const DEFAULT_LAN_HOSTS = ["127.0.0.1", "192.168.137.1", "192.168.1.29"];
 export const ENDPOINT_CACHE_TTL_MS = 5000;
+
+export function resolveStateDir() {
+  return process.env.LOCAL_AIDE_STATE_DIR
+    ? resolve(process.env.LOCAL_AIDE_STATE_DIR)
+    : PROD_STATE_DIR;
+}
+
+export function isTestIsolated(overridePath = "") {
+  if (process.env.LOCAL_AIDE_TEST !== "1") return false;
+  if (overridePath) return false;
+  if (process.env.LOCAL_AIDE_STATE_DIR && resolve(process.env.LOCAL_AIDE_STATE_DIR) !== PROD_STATE_DIR) {
+    return false;
+  }
+  return true;
+}
+
+export function isPidAlive(pid) {
+  const n = Number(pid || 0);
+  if (!Number.isInteger(n) || n <= 0) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch (err) {
+    // EPERM means the process exists under another/elevated security token
+    if (err && err.code === "EPERM") return true;
+    return false;
+  }
+}
+
+export function writeFileAtomic(filePath, content) {
+  const dir = dirname(filePath);
+  mkdirSync(dir, { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  try {
+    writeFileSync(tmp, content, "utf8");
+    renameSync(tmp, filePath);
+  } catch (err) {
+    try { unlinkSync(tmp); } catch {}
+    throw err;
+  }
+}
 
 let _ollamaEndpointCache = null;
 let _ollamaEndpointInFlight = null;
@@ -187,9 +231,11 @@ export function httpRequestJson(urlStr, { method = "GET", headers = {}, body = n
     }
 
     let done = false;
+    let totalTimer = null;
     const finish = (res) => {
       if (!done) {
         done = true;
+        if (totalTimer) clearTimeout(totalTimer);
         resolvePromise(res);
       }
     };
@@ -222,6 +268,11 @@ export function httpRequestJson(urlStr, { method = "GET", headers = {}, body = n
         });
       }
     );
+    totalTimer = setTimeout(() => {
+      req.destroy();
+      finish({ ok: false, status: 0, text: "timeout", json: null });
+    }, Math.max(50, Number(timeoutMs) || 1500));
+    if (typeof totalTimer.unref === "function") totalTimer.unref();
     req.on("timeout", () => {
       req.destroy();
       finish({ ok: false, status: 0, text: "timeout", json: null });
@@ -237,19 +288,23 @@ async function probeOllamaEndpointUncached() {
   const ollamaPort = Number(cfg.ollamaPort || DEFAULT_OLLAMA_PORT);
   const monitorPort = Number(cfg.monitorPort || DEFAULT_MONITOR_PORT);
 
-  // 1. Fast local / LAN probe (prefer direct gigabit LAN when at home)
+  // 1. Fast local / LAN parallel probe (preserves deterministic priority order)
   if (process.env.LOCAL_AIDE_FORCE_REMOTE !== "1") {
-    for (const host of getLanHosts()) {
-      const ok = await checkTcpPort(host, ollamaPort, host === "127.0.0.1" ? 150 : 280);
-      if (ok) {
-        return {
-          mode: host === "127.0.0.1" ? "local" : "lan",
-          host,
-          ollamaBaseUrl: `http://${host}:${ollamaPort}`,
-          monitorBaseUrl: `http://${host}:${monitorPort}`,
-          headers: {},
-        };
-      }
+    const hosts = getLanHosts();
+    const results = await Promise.all(
+      hosts.map((host) =>
+        checkTcpPort(host, ollamaPort, host === "127.0.0.1" ? 150 : 280).then((ok) => ({ host, ok }))
+      )
+    );
+    const hit = results.find((r) => r.ok);
+    if (hit) {
+      return {
+        mode: hit.host === "127.0.0.1" ? "local" : "lan",
+        host: hit.host,
+        ollamaBaseUrl: `http://${hit.host}:${ollamaPort}`,
+        monitorBaseUrl: `http://${hit.host}:${monitorPort}`,
+        headers: {},
+      };
     }
   }
 
@@ -306,13 +361,17 @@ async function probeMonitorEndpointUncached() {
   const monitorPort = Number(cfg.monitorPort || DEFAULT_MONITOR_PORT);
 
   if (process.env.LOCAL_AIDE_FORCE_REMOTE !== "1") {
-    for (const host of getLanHosts()) {
-      const res = await httpRequestJson(`http://${host}:${monitorPort}/stats`, {
-        timeoutMs: host === "127.0.0.1" ? 150 : 350,
-      });
-      if (res.ok && res.json && typeof res.json === "object") {
-        return { baseUrl: `http://${host}:${monitorPort}`, headers: {}, snapshot: res.json };
-      }
+    const hosts = getLanHosts();
+    const results = await Promise.all(
+      hosts.map((host) =>
+        httpRequestJson(`http://${host}:${monitorPort}/stats`, {
+          timeoutMs: host === "127.0.0.1" ? 150 : 350,
+        }).then((res) => ({ host, res }))
+      )
+    );
+    const hit = results.find((r) => r.res.ok && r.res.json && typeof r.res.json === "object");
+    if (hit) {
+      return { baseUrl: `http://${hit.host}:${monitorPort}`, headers: {}, snapshot: hit.res.json };
     }
   }
 

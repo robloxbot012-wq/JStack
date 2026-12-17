@@ -1,6 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import http from "node:http";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -11,13 +10,21 @@ import {
   runLocalInvestigate,
   runLocalTestFixLoop,
 } from "./local-macros.mjs";
-import { detectCallerPlatform, getMachineName, httpRequestJson, resolveMonitorEndpoint } from "./runtime-config.mjs";
+import { applyTextPatches } from "./patch-utils.mjs";
+import {
+  detectCallerPlatform,
+  getMachineName,
+  httpRequestJson,
+  isTestIsolated,
+  resolveMonitorEndpoint,
+  resolveStateDir,
+  writeFileAtomic,
+} from "./runtime-config.mjs";
 import { getLocalAiDisabledReason } from "./training-guard.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = resolve(__dirname, "..");
-const SCRIPT_PATH = join(ROOT_DIR, "local-aide.ps1");
-const STATE_DIR = join(ROOT_DIR, "state");
+const STATE_DIR = resolveStateDir();
 const LAST_CALL_FILE = join(STATE_DIR, "last-call.txt");
 const LAST_SWARM_FILE = join(STATE_DIR, "last-swarm.txt");
 const LAST_AGENTS_FILE = join(STATE_DIR, "last-agents.txt");
@@ -28,6 +35,32 @@ const USAGE_LOG_FILE = join(STATE_DIR, "usage.log");
 const TELEMETRY_FILE = join(STATE_DIR, "telemetry.jsonl");
 const MAX_SKELETON_BYTES = 2 * 1024 * 1024;
 const MAX_LOCAL_OUTPUT_BYTES = 3072;
+
+const SENSITIVE_WRITE_PATH_RX = /(?:^|[\\/])(?:\.ssh|\.gnupg|\.aws|\.git[\\/]hooks)(?:[\\/]|$)|^[a-z]:[\\/]windows(?:[\\/]|$)|^\/(?:etc|bin|sbin|usr|boot|sys|proc)(?:\/|$)/i;
+
+function isSensitiveWritePath(targetPath) {
+  const abs = resolve(String(targetPath || ""));
+  return SENSITIVE_WRITE_PATH_RX.test(abs);
+}
+
+function assertSafeGitRef(name, label) {
+  const val = String(name || "").trim();
+  if (!val || val.startsWith("-") || /[\s\r\n\0]/.test(val)) {
+    throw new Error(`Invalid git ${label}: "${name}"`);
+  }
+  return val;
+}
+
+function getMaxLocalSlots() {
+  try {
+    if (existsSync(CONFIG_PATH)) {
+      const cfg = JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
+      const n = Number(cfg?.localAgentsFirst || 4);
+      if (Number.isInteger(n) && n >= 1 && n <= 16) return n;
+    }
+  } catch {}
+  return 4;
+}
 
 const SKIP_DIRS = new Set([
   "node_modules", ".git", "dist", "build", "out", ".next", ".venv", "venv",
@@ -52,31 +85,6 @@ const SYMBOL_REGEXES = [
   /^\s*#{1,3}\s+.+/,
 ];
 
-function postTelemetryHost(host, body, onFail) {
-  try {
-    const req = http.request(
-      {
-        hostname: host,
-        port: 11435,
-        path: "/ingest/finish",
-        method: "POST",
-        timeout: 300,
-        headers: {
-          "Content-Type": "application/json; charset=utf-8",
-          "Content-Length": Buffer.byteLength(body, "utf8"),
-        },
-      },
-      (res) => { res.resume(); }
-    );
-    req.on("timeout", () => { req.destroy(); if (onFail) onFail(); });
-    req.on("error", () => { if (onFail) onFail(); });
-    req.write(body, "utf8");
-    req.end();
-  } catch {
-    if (onFail) onFail();
-  }
-}
-
 function countBpeTokens(text) {
   if (!text) return 0;
   const parts = String(text).match(/[A-Za-z]+|\d{1,3}|[^\sA-Za-z0-9]|\r?\n/g);
@@ -84,6 +92,7 @@ function countBpeTokens(text) {
 }
 
 function recordLocalTool(mode, savedTokens, durationMs, inBytes, outBytes, summary = "") {
+  if (isTestIsolated()) return;
   try {
     mkdirSync(STATE_DIR, { recursive: true });
     const now = new Date().toISOString();
@@ -328,6 +337,7 @@ function buildCompactDiffSummary(beforeText, afterText, maxLines = 24) {
 }
 
 function touchLocalSessionFiles(includeLlm = true) {
+  if (isTestIsolated()) return;
   try {
     mkdirSync(STATE_DIR, { recursive: true });
     const now = new Date().toISOString();
@@ -605,10 +615,24 @@ rl.on("line", async (line) => {
       }
 
       if (op === "analyze:code_review") {
+        if (Boolean(a.autoFix)) {
+          send({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [{
+                type: "text",
+                text: "local_analyze is strictly read-only (readOnlyHint: true) and refuses autoFix=true. Run local_analyze(mode=\"code_review\", autoFix=false) first, then apply desired edits via local_execute(mode=\"apply_patch\").",
+              }],
+              isError: true,
+            },
+          });
+          return;
+        }
         const rawRes = await runLocalCodeReview({
           repoDir: a.repoDir || a.dir || defaultWorkspace(),
           staged: Boolean(a.staged),
-          autoFix: Boolean(a.autoFix),
+          autoFix: false,
           focus: String(a.focus || a.prompt || ""),
         });
         const { isError, text } = normalizeMacroResult(rawRes);
@@ -732,7 +756,7 @@ rl.on("line", async (line) => {
       }
 
       if (op === "agent:status") {
-        const MAX_LOCAL_SLOTS = 4;
+        const MAX_LOCAL_SLOTS = getMaxLocalSlots();
         mkdirSync(AGENTS_DIR, { recursive: true });
         let ids = Array.isArray(a.jobIds) ? a.jobIds.map(String).filter(Boolean) : [];
         if (ids.length === 0) {
@@ -845,33 +869,23 @@ rl.on("line", async (line) => {
           );
           results.push(...batchOut);
         }
-        try {
-          mkdirSync(STATE_DIR, { recursive: true });
-          const now = new Date().toISOString();
-          writeFileSync(LAST_SWARM_FILE, now, "utf8");
-          writeFileSync(LAST_CALL_FILE, now, "utf8");
-        } catch {}
+        if (!isTestIsolated()) {
+          try {
+            mkdirSync(STATE_DIR, { recursive: true });
+            const now = new Date().toISOString();
+            writeFileSync(LAST_SWARM_FILE, now, "utf8");
+            writeFileSync(LAST_CALL_FILE, now, "utf8");
+          } catch {}
+        }
         send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: results.join("\n\n") }], isError: false } });
         return;
       }
 
       if (op === "execute:git") {
-        const disabled = await getLocalAiDisabledReason();
-        if (disabled) {
-          send({
-            jsonrpc: "2.0",
-            id,
-            result: {
-              content: [{ type: "text", text: `Local AI disabled (${disabled}). Local models cannot be used and are not required right now—run git directly on the cloud model.` }],
-              isError: true,
-            },
-          });
-          return;
-        }
         const repoDir = String(a.repoDir || a.cwd || defaultWorkspace());
         const action = String(a.action || "commit_and_push").toLowerCase();
-        const remote = String(a.remote || "origin").trim() || "origin";
-        const branch = String(a.branch || "HEAD").trim() || "HEAD";
+        const remote = assertSafeGitRef(a.remote || "origin", "remote");
+        const branch = assertSafeGitRef(a.branch || "HEAD", "branch");
         const files = Array.isArray(a.files) ? a.files.map(String).filter(Boolean) : [];
         const runGit = (gitArgs) =>
           execFileSync("git", ["-C", repoDir, ...gitArgs], {
@@ -887,6 +901,24 @@ rl.on("line", async (line) => {
           return;
         }
 
+        const explicitMsg = String(a.message || "").trim();
+        const needsLlm = (action === "commit" || action === "commit_and_push") && !explicitMsg;
+        if (needsLlm) {
+          const disabled = await getLocalAiDisabledReason();
+          if (disabled) {
+            send({
+              jsonrpc: "2.0",
+              id,
+              result: {
+                content: [{ type: "text", text: `Local AI disabled (${disabled}). Pass 'message' or run git directly on the cloud model.` }],
+                isError: true,
+              },
+            });
+            return;
+          }
+        }
+
+        let usedLlm = false;
         const outLines = [];
         if (action === "commit" || action === "commit_and_push") {
           if (files.length > 0) {
@@ -898,7 +930,7 @@ rl.on("line", async (line) => {
           if (!stagedList) {
             outLines.push("Nothing staged to commit.");
           } else {
-            let commitMsg = String(a.message || "").trim();
+            let commitMsg = explicitMsg;
             if (!commitMsg) {
               const draft = await runPsJson({
                 gitDiff: true,
@@ -910,6 +942,7 @@ rl.on("line", async (line) => {
               });
               if (!draft.isError && draft.text) {
                 commitMsg = draft.text.split(/\r?\n/)[0].replace(/^["'`]+|["'`]+$/g, "").trim().slice(0, 72);
+                if (commitMsg) usedLlm = true;
               }
               if (!commitMsg) commitMsg = "Update project files";
             }
@@ -920,18 +953,13 @@ rl.on("line", async (line) => {
         }
 
         if (action === "push" || action === "commit_and_push") {
-          const pushOut = runGit(["push", remote, branch]);
+          const pushOut = runGit(["push", "--", remote, branch]);
           outLines.push(`PUSHED: ${remote} ${branch}${pushOut ? ` (${pushOut})` : ""}`);
         }
 
         const head = runGit(["log", "-n", "1", "--oneline"]);
         outLines.push(`HEAD: ${head}`);
-        try {
-          mkdirSync(STATE_DIR, { recursive: true });
-          const now = new Date().toISOString();
-          writeFileSync(LAST_CALL_FILE, now, "utf8");
-          writeFileSync(join(STATE_DIR, "last-llm-call.txt"), now, "utf8");
-        } catch {}
+        touchLocalSessionFiles(usedLlm);
         send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: outLines.filter(Boolean).join("\n") }], isError: false } });
         return;
       }
@@ -1020,6 +1048,10 @@ rl.on("line", async (line) => {
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "local_write_file: both 'path' and 'instruction' are required" }], isError: true } });
           return;
         }
+        if (isSensitiveWritePath(targetPath)) {
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `local_write_file: refused sensitive system/credential path: ${targetPath}` }], isError: true } });
+          return;
+        }
         if (!overwrite && existsSync(targetPath)) {
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `local_write_file: file already exists and overwrite=false: ${targetPath}` }], isError: true } });
           return;
@@ -1069,6 +1101,10 @@ rl.on("line", async (line) => {
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "local_edit_file: both 'path' and 'instruction' are required" }], isError: true } });
           return;
         }
+        if (isSensitiveWritePath(targetPath)) {
+          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `local_edit_file: refused sensitive system/credential path: ${targetPath}` }], isError: true } });
+          return;
+        }
         if (!existsSync(targetPath)) {
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `local_edit_file: file not found: ${targetPath}` }], isError: true } });
           return;
@@ -1114,38 +1150,21 @@ rl.on("line", async (line) => {
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `local_edit_file: model returned no valid edits JSON. Raw snippet: ${text.slice(0, 300)}` }], isError: true } });
           return;
         }
-        // Validate every target before mutating disk (atomic apply)
-        let working = original;
-        const useCrlf = original.includes("\r\n");
-        for (let idx = 0; idx < edits.length; idx++) {
-          const e = edits[idx];
-          let tgt = String(e?.target ?? "");
-          let rep = String(e?.replacement ?? "");
-          if (!tgt) {
-            send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `local_edit_file: edit #${idx + 1} has empty target (file unchanged)` }], isError: true } });
-            return;
-          }
-          if (!working.includes(tgt) && useCrlf) {
-            const crlfTgt = tgt.replace(/\r?\n/g, "\r\n");
-            if (working.includes(crlfTgt)) {
-              tgt = crlfTgt;
-              rep = rep.replace(/\r?\n/g, "\r\n");
-            }
-          }
-          if (!working.includes(tgt)) {
-            send({
-              jsonrpc: "2.0",
-              id,
-              result: {
-                content: [{ type: "text", text: `local_edit_file: edit #${idx + 1} target not found verbatim in ${targetPath} (file unchanged). Target preview: ${tgt.slice(0, 140)}` }],
-                isError: true,
-              },
-            });
-            return;
-          }
-          working = working.replace(tgt, () => rep);
+        // Validate every target before mutating disk (atomic EOL-safe apply)
+        const applied = applyTextPatches(original, edits);
+        if (!applied.ok) {
+          send({
+            jsonrpc: "2.0",
+            id,
+            result: {
+              content: [{ type: "text", text: `local_edit_file: ${applied.errors.join("; ")} (file unchanged)` }],
+              isError: true,
+            },
+          });
+          return;
         }
-        writeFileSync(targetPath, working, "utf8");
+        const working = applied.content;
+        writeFileAtomic(targetPath, working);
         touchLocalSessionFiles(true);
         const diff = buildCompactDiffSummary(original, working, 24);
         const summaryLine = String(parsed?.summary || `Applied ${edits.length} edit(s)`).trim();

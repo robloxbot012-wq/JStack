@@ -9,7 +9,8 @@
  *   5. Error fail-open -> {}
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, unlinkSync, readdirSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -17,8 +18,9 @@ import crypto from "node:crypto";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = resolve(__dirname, "..");
-const STATE_DIR = join(ROOT_DIR, "state");
-const TOOL_CACHE_DIR = join(STATE_DIR, "tool-cache");
+const TEST_STATE_DIR = mkdtempSync(join(tmpdir(), "post-compress-test-"));
+const STATE_DIR = TEST_STATE_DIR;
+const TOOL_CACHE_DIR = join(TEST_STATE_DIR, "tool-cache");
 const HOOK_PATH = join(__dirname, "post-compress-hook.mjs");
 
 let passed = 0;
@@ -36,10 +38,16 @@ function assert(condition, message) {
 
 function runHook(payload, env = {}) {
   const input = JSON.stringify(payload);
-  const result = spawnSync("node", [HOOK_PATH], {
+  const result = spawnSync(process.execPath, [HOOK_PATH], {
     input,
     encoding: "utf8",
-    env: { ...process.env, ...env },
+    env: {
+      ...process.env,
+      LOCAL_AIDE_TEST: "1",
+      LOCAL_AIDE_STATE_DIR: TEST_STATE_DIR,
+      LOCAL_AIDE_TOOL_CACHE_DIR: TOOL_CACHE_DIR,
+      ...env,
+    },
     timeout: 15000,
   });
   return {
@@ -290,6 +298,8 @@ try {
 } catch (err) {
   console.error("\nUnexpected error during tests:", err);
   failed++;
+} finally {
+  try { rmSync(TEST_STATE_DIR, { recursive: true, force: true }); } catch {}
 }
 
 console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`);

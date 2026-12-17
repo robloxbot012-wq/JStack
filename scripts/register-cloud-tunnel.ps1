@@ -48,6 +48,9 @@ if ($Unregister) {
 # Build action arguments
 $ActionArgs = @()
 if ($TunnelName) {
+    if ($TunnelName -notmatch '^[A-Za-z0-9._-]+$') {
+        throw "Invalid -TunnelName '$TunnelName'. Only letters, digits, '.', '_', and '-' are allowed."
+    }
     $ActionArgs += "-TunnelName `"$TunnelName`""
 }
 
@@ -61,8 +64,9 @@ $Action = New-ScheduledTaskAction `
 $Trigger = New-ScheduledTaskTrigger -AtLogOn
 
 # Create principal: run as current user with limited privileges
+$UserId = if ($env:USERDOMAIN) { "$($env:USERDOMAIN)\$($env:USERNAME)" } else { $env:USERNAME }
 $Principal = New-ScheduledTaskPrincipal `
-    -UserId $env:USERNAME `
+    -UserId $UserId `
     -LogonType Interactive `
     -RunLevel Limited
 
