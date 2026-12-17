@@ -48,7 +48,9 @@ def install_cursor(home_dir: Path | None = None) -> dict:
     local_plugin = croot / "plugins" / "local" / "jstack"
     plugin_mode = _link_dir(JSTACK_ROOT, local_plugin)
 
-    # 2. Switch ~/.cursor/skills/ cleanly over to JStack (remove loose legacy dirs, link all 64 JStack skills)
+    # 2. Switch ~/.cursor/skills/ cleanly over to JStack (remove loose legacy dirs, link all JStack skills)
+    # Preserve skills managed by bundled engines (e.g. auto-graphify installed by `graphify auto install`).
+    preserved_external = {"auto-graphify"}
     cskills = croot / "skills"
     cskills.mkdir(parents=True, exist_ok=True)
     jstack_skills = sorted(
@@ -58,7 +60,7 @@ def install_cursor(home_dir: Path | None = None) -> dict:
 
     removed_loose: list[str] = []
     for existing in list(cskills.iterdir()):
-        if existing.name not in jstack_names:
+        if existing.name not in jstack_names and existing.name not in preserved_external:
             _remove_path(existing)
             removed_loose.append(existing.name)
 
