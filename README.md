@@ -11,7 +11,10 @@ Unified agent stack for **Cursor** and **Antigravity** — combining skills, rul
   - `grill-me`: interactive one-question-at-a-time design interview with mandatory `/bro` + Technical dual output.
   - `newproject`: dual-host `/poteto-mode` -> `/grill-me` -> (`/arena` || `/plan`) workflow.
 - **Agents (3)** (`agents/`): `poteto-agent`, `comment-sicko`, `local-worker`.
-- **Always-On Cursor Rules (2)** (`rules/`): `local-aide.mdc`, `dual-output-bro.mdc` *(auto-graphify rules, skill, and hooks are managed directly by `graphify/auto/installer.py`)*.
+- **Always-On Cursor Rules (3)** (`rules/`): `local-aide.mdc`, `dual-output-bro.mdc`, `prompt-translator.mdc` *(auto-graphify rules, skill, and hooks are managed directly by `graphify/auto/installer.py`)*.
+- **Native Prompt Translator Layer** (`prompt-translator/`, `hooks/hooks.json`, `.mcp.json`, `hooks.json`):
+  - Zero-dependency Node.js prompt translation layer wired natively for **Cursor** (`beforeSubmitPrompt` hook + `prompt-translator` MCP server via `${CURSOR_PLUGIN_ROOT}` + `rules/prompt-translator.mdc`, working across Local, Remote-SSH/WSL, and Cloud modes) and **Antigravity** (root `hooks.json` `PreInvocation` hook).
+  - Connects to local `qwen4-35b-a3b:iq4xs` over LAN or via `LOCAL_AIDE_URL` + `LOCAL_AIDE_TOKEN` (HTTPS tunnel) in Remote/Cloud environments, failing open to the active editor model when locked out or unreachable. Prefix `/raw ` to bypass.
 - **Custom Auto-Graphify Engine** (`graphify/`):
   - Custom fork of Graphify (`v0.9.130` + `graphify/auto/`) providing zero-LLM-cost auto-updating shared AST codebase graphs (`graphify-out/graph.json`), fast-path Antigravity & Cursor hooks (`hook_fastpath.py`, `adapters.py`, `worker.py`, `delta.py`, `seed.py`, `guardrails.py`), compact rule/skill templates, and `tests/auto/`.
 - **Local-Aide Runtime, Dashboard & Qwen4 Training Suite** (`local-aide/`):

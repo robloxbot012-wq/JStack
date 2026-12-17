@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeSubmitPrompt": [
+      {
+        "command": "node \"${CURSOR_PLUGIN_ROOT}/prompt-translator/src/cli/hook-cursor.mjs\" --prompt-translator-hook",
+        "timeout": 35
+      }
+    ]
+  }
+}

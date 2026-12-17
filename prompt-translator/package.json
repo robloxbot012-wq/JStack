@@ -1,0 +1,23 @@
+{
+  "name": "prompt-translator",
+  "version": "1.0.0",
+  "description": "Standalone prompt translation layer for Antigravity and Cursor backed by local qwen4 with approval gating and zero-key active-model fallback.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "prompt-translator": "./src/cli/main.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/unit/*.test.mjs test/integration/*.test.mjs test/contract/*.test.mjs",
+    "test:unit": "node --test test/unit/*.test.mjs",
+    "test:integration": "node --test test/integration/*.test.mjs",
+    "test:contract": "node --test test/contract/*.test.mjs",
+    "doctor": "node src/cli/main.mjs doctor",
+    "eval": "node src/cli/main.mjs eval",
+    "eval:dry": "node src/cli/main.mjs eval --dry-run",
+    "install:hooks": "node src/cli/main.mjs install",
+    "uninstall:hooks": "node src/cli/main.mjs uninstall"
+  }
+}

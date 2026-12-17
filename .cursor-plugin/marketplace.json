@@ -1,0 +1,19 @@
+{
+  "name": "jstack",
+  "owner": {
+    "name": "robloxbot012-wq"
+  },
+  "metadata": {
+    "description": "Unified Jaydon agent stack merging P-Stack, the native Prompt Translator layer, the custom Auto-Graphify engine, apple-design, /newproject, and the complete Local-Aide suite with Cursor and Antigravity compatibility.",
+    "version": "1.3.0"
+  },
+  "plugins": [
+    {
+      "name": "jstack",
+      "displayName": "JStack",
+      "source": "./",
+      "description": "Unified Jaydon agent stack merging P-Stack, the native Prompt Translator layer, the custom Auto-Graphify engine, apple-design, /newproject, and the complete Local-Aide suite with Cursor and Antigravity compatibility.",
+      "version": "1.3.0"
+    }
+  ]
+}

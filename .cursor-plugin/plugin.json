@@ -1,8 +1,8 @@
 {
   "name": "jstack",
   "displayName": "JStack",
-  "version": "1.2.0",
-  "description": "Unified Jaydon agent stack merging P-Stack, the custom Auto-Graphify engine, apple-design, /newproject, and the complete Local-Aide suite (MCP, hooks, WPF monitor dashboard, and Qwen4 continuous rsLoRA training stack) with Cursor and Antigravity compatibility.",
+  "version": "1.3.0",
+  "description": "Unified Jaydon agent stack merging P-Stack, the native Prompt Translator layer, the custom Auto-Graphify engine, apple-design, /newproject, and the complete Local-Aide suite (MCP, hooks, WPF monitor dashboard, and Qwen4 continuous rsLoRA training stack) with Cursor and Antigravity compatibility.",
   "author": {
     "name": "robloxbot012-wq"
   },
@@ -12,11 +12,14 @@
     "jstack",
     "pstack",
     "poteto-mode",
+    "prompt-translator",
     "auto-graphify",
     "local-aide",
     "apple-design",
     "newproject",
     "skills"
   ],
-  "category": "developer-tools"
+  "category": "developer-tools",
+  "hooks": "./hooks/hooks.json",
+  "mcpServers": "./.mcp.json"
 }

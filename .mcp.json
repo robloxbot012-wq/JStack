@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "prompt-translator": {
+      "command": "node",
+      "args": [
+        "${CURSOR_PLUGIN_ROOT}/prompt-translator/src/cli/mcp-cursor.mjs"
+      ]
+    }
+  }
+}
