@@ -1,11 +1,31 @@
 ---
-description: Require /bro plain version on top plus full technical version for /plan, /grill-me, and /newproject.
+description: Require a /bro plain copy and a full technical copy for /plan, /grill-me, and /newproject.
 alwaysApply: true
 ---
 
 # Dual Output (/bro + Full)
 
-Whenever `/plan`, `/grill-me`, or `/newproject` is active (including every GrillMe question and every plan, even under `/poteto-mode`), always output two versions in order:
-1. **Plain Version (`/bro`)** on top: everyday human language, zero technical jargon.
+`/bro` style is only `skills/bro/SKILL.md`: restate with no jargon, in plain language, simply and concisely, like one human talking to another. Do not invent another plain style.
+
+## `/plan`
+
+When the user invokes `/plan`, they must provide two copies of the plan before you accept it or implement anything:
+
+1. **Plain copy (`/bro`)** — written with `skills/bro/SKILL.md`. Read that skill and use it.
+2. **Full copy** — the same plan with all technical detail.
+
+Require these sections, plain copy first:
+
+- `## Plain Version (/bro — No Jargon)`
+- `## Full Technical Plan`
+
+Run `python skills/plan/scripts/require_two_copies.py` on that text. If it fails, stop and ask the user for the missing or empty copy. Do not write the missing copy yourself. If the plain copy does not follow `skills/bro/SKILL.md`, stop and ask the user to rewrite it with `/bro`. Do not rewrite it yourself.
+
+## `/grill-me` and `/newproject`
+
+Whenever `/grill-me` or `/newproject` is active (including every GrillMe question, and every plan written under `/newproject`, even under `/poteto-mode`), always output two versions in order:
+
+1. **Plain Version (`/bro`)** on top, using `skills/bro/SKILL.md`.
 2. **Full Technical Version** underneath: exact architecture, paths, and details.
-For plans, make `## Plain Version (/bro — No Jargon)` the first section and `## Full Technical Plan` the second.
+
+For plans, make `## Plain Version (/bro — No Jargon)` the first section and `## Full Technical Plan` the second. `/newproject` writes those sections, then runs `python skills/plan/scripts/require_two_copies.py` on `implementation_plan.md` and does not submit the plan if the check fails. The plain section is a `/bro` restate of the full plan, not a second style.
