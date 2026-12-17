@@ -1,3 +1,17 @@
 __pycache__/
 *.pyc
+.venv/
 .DS_Store
+Thumbs.db
+
+# Local-Aide runtime state & .NET build outputs
+local-aide/state/
+local-aide/out/
+local-aide/inbox/
+local-aide/graphify-out/
+local-aide/config.json
+local-aide/**/*.log
+local-aide/monitor/**/bin/
+local-aide/monitor/**/obj/
+local-aide/monitor/dist/
+local-aide/monitor/dist-stage/

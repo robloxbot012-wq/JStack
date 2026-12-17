@@ -1,17 +1,21 @@
 # JStack
 
-Unified agent skills, rules, and subagent stack for **Cursor** and **Antigravity**.
+Unified agent stack for **Cursor** and **Antigravity** — combining skills, rules, subagents, the **Local-Aide** MCP/hooks/swarm engine, the native Windows WPF **LocalAideMonitor** dashboard, and the **Qwen4 continuous rsLoRA training & evaluation pipeline**.
 
 ## Included Components
 
-- **Skills (64 total):**
+- **Skills (64 total)** (`skills/`):
   - All 60 P-Stack skills (`poteto-mode`, `arena`, `architect`, `swarm`, `interrogate`, `unslop`, `bro`, all `principle-*` leaves, and playbooks) with graph-first `worker.md` integration.
   - `auto-graphify`: zero-LLM-cost auto-updating shared codebase knowledge graph lookups and exports.
   - `local-aide`: local `qwen4` MCP reference manual (`local_analyze`, `local_execute`, `local_agent`) and `/swarm` Stage 1-2 routing.
   - `apple-design`: Apple Human Interface Guidelines review and design skill (all 13 files).
   - `newproject`: dual-host `/poteto-mode` -> `/grill-me` -> (`/arena` || `/plan`) workflow.
-- **Agents (3):** `poteto-agent`, `comment-sicko`, `local-worker`.
-- **Always-On Cursor Rules (3):** `auto-graphify.mdc`, `local-aide.mdc`, `dual-output-bro.mdc`.
+- **Agents (3)** (`agents/`): `poteto-agent`, `comment-sicko`, `local-worker`.
+- **Always-On Cursor Rules (3)** (`rules/`): `auto-graphify.mdc`, `local-aide.mdc`, `dual-output-bro.mdc`.
+- **Local-Aide Runtime, Dashboard & Qwen4 Training Suite** (`local-aide/`):
+  - **MCP Server, Hooks & Swarms** (`local-aide/scripts/`, `local-aide/hooks/`, `local-aide/device-modes/`): Local Ollama `qwen4-35b-a3b:iq4xs` MCP tools, PreToolUse/PostToolUse compression & guard hooks, circuit breaker, cloud gateway, and multi-agent local runners.
+  - **LocalAideMonitor Dashboard** (`local-aide/monitor/`): Native Windows WPF app (`LocalAideMonitor.csproj` + xUnit tests) displaying real-time tokens/s, GPU/VRAM graphs, active & recent tasks, cumulative training/testing loss curves, fit verdict & auto-controller status, `±95% CI`, fresh unseen loss, per-category breakdown, and sealed blind audit metrics.
+  - **Qwen4 Continuous rsLoRA Training Stack** (`local-aide/training-staging/`): Persistent in-VRAM continuous rsLoRA trainer (`continuous_trainer.py`, `train_lora.py`), streaming 3-part disjoint dataset feeder (`dataset_stream.py`), stratified paired evaluation core (`eval_metrics.py`), bounded overfit/underfit auto-controller (`fit_control.py`), GGUF merge & Ollama promotion gate (`export_adapter.py`, `eval_and_promote.py`, `aa_intelligence_eval.py`), probe benchmarks (`benchmarks/`), and Windows supervisor/setup scripts (`run-training.ps1`, `setup-venv.ps1`, `rollback.ps1`, `cleanup-storage.ps1`).
 
 ## Switch Cursor Over to JStack
 
@@ -20,3 +24,16 @@ python scripts/install-cursor.py --verify
 ```
 
 This links `~/.cursor/plugins/local/jstack` to this repo, switches `~/.cursor/skills/` over to JStack junctions (removing old loose copies), syncs `rules/*.mdc` and `agents/*.md`, and preserves your existing `~/.cursor/hooks.json` and `~/.cursor/mcp.json`.
+
+## Local-Aide Setup & Verification
+
+See [`local-aide/README.md`](local-aide/README.md) for installing the Local-Aide MCP server, hooks, and WPF monitor dashboard.
+
+```powershell
+# Run LocalAideMonitor C# unit tests
+dotnet test local-aide/monitor/Tests/LocalAideMonitor.Tests.csproj
+
+# Run Qwen4 training evaluation & fit controller Python unit tests
+python local-aide/training-staging/tests/test_eval_metrics.py -v
+python local-aide/training-staging/tests/test_fit_control.py -v
+```
