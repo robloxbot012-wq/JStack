@@ -136,6 +136,12 @@ Read `../arena/SKILL.md` (sibling inside JStack) in full. (Fallback: locate `are
 
 ### Track B — `/plan` (Concurrent Research & Draft Skeleton)
 
+Read `../plan/SKILL.md` and `../bro/SKILL.md`. Research can start immediately.
+The written plan is invalid until `python3 skills/plan/scripts/require_two_copies.py`
+passes. This image has `python3` and no `python` on PATH. Use `python` only where `python3` is absent. Under `/newproject` you write both required sections: the plain section
+by applying `../bro/SKILL.md` to restate the full plan, then `## Full Technical Plan`.
+Standalone `/plan` does not draft either copy — the user provides both.
+
 **While Arena candidates run in the background**, do NOT sit idle — run `/plan`'s
 research and drafting track concurrently:
 
@@ -176,8 +182,8 @@ Once all Arena candidates complete (proceed with N-1 and note any dropout):
    clarify the missing branch with the user before locking the plan.
 4. **Write `.jstack/implementation_plan.md`:**
    Use `Write`. This environment has no `write_file` tool and no `ArtifactMetadata`.
-   **Mandatory Dual Output (`/bro` + Full):** Put the plain-English version at the very top of `implementation_plan.md`, followed by the full technical version below:
-   - `## Plain Version (/bro — No Jargon)` (the **first** section: explain what we're building, the key choices made, and what changes in plain human language with zero technical jargon)
+   **Mandatory Dual Output (`/bro` + Full):** Put both required copies in the file, plain copy first. The plain copy is a restate of the full plan using `../bro/SKILL.md` only. Do not invent a second plain style.
+   - `## Plain Version (/bro — No Jargon)` (the **first** section)
    - `## Full Technical Plan` containing the full `/plan` + Arena structure:
      - `### Goal Description`
      - `### User Review Required` (breaking decisions, tradeoffs, alerts)
@@ -190,6 +196,8 @@ Once all Arena candidates complete (proceed with N-1 and note any dropout):
        shapes, diffs/snippets, and mermaid diagram where helpful)
      - `### Verification Plan` (`#### Automated Tests` with exact commands and
        `#### Manual Verification` with real-artifact checks)
+   Run `python3 skills/plan/scripts/require_two_copies.py` on the draft. If it exits non-zero, the plan is not ready. Fix the two sections and run it again.
+   Only after it prints `ok` is the plan ready to show the user. Do not call `write_file`. There is no `RequestFeedback` flag. Stop in chat for approval.
 5. Do **not** re-summarize the full plan artifact in your chat reply. Point the
    user to `implementation_plan.md` and highlight only key decisions or open
    questions.
