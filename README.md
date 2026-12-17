@@ -27,6 +27,8 @@ python scripts/install-cursor.py --verify
 
 This links `~/.cursor/plugins/local/jstack` to this repo, switches `~/.cursor/skills/` over to JStack junctions (removing old loose copies), syncs `rules/*.mdc` and `agents/*.md`, and preserves your existing `~/.cursor/hooks.json` and `~/.cursor/mcp.json`.
 
+`.cursor-plugin/plugin.json` declares `"skills": "./skills/"` and `"agents": "./agents/"`. A cloud chat that loads this plugin uses those paths for slash skills and for `poteto-agent`, `local-worker`, and `comment-sicko`. Leave `~/.cursor/skills-cursor` alone; that folder is Cursor's own catalog.
+
 ## Setup & Verification
 
 See [`local-aide/README.md`](local-aide/README.md) for Local-Aide setup and [`graphify/README.md`](graphify/README.md) for Auto-Graphify editable installation (`pip install -e ./graphify`).
