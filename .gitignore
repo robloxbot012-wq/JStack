@@ -4,6 +4,13 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
+# Graphify build & generated outputs
+graphify/graphify-out/
+graphify/*.egg-info/
+graphify/dist/
+graphify/build/
+.pytest_cache/
+
 # Local-Aide runtime state & .NET build outputs
 local-aide/state/
 local-aide/out/

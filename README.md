@@ -1,6 +1,6 @@
 # JStack
 
-Unified agent stack for **Cursor** and **Antigravity** — combining skills, rules, subagents, the **Local-Aide** MCP/hooks/swarm engine, the native Windows WPF **LocalAideMonitor** dashboard, and the **Qwen4 continuous rsLoRA training & evaluation pipeline**.
+Unified agent stack for **Cursor** and **Antigravity** — combining skills, rules, subagents, the custom zero-LLM **Auto-Graphify** engine, the **Local-Aide** MCP/hooks/swarm engine, the native Windows WPF **LocalAideMonitor** dashboard, and the **Qwen4 continuous rsLoRA training & evaluation pipeline**.
 
 ## Included Components
 
@@ -12,6 +12,8 @@ Unified agent stack for **Cursor** and **Antigravity** — combining skills, rul
   - `newproject`: dual-host `/poteto-mode` -> `/grill-me` -> (`/arena` || `/plan`) workflow.
 - **Agents (3)** (`agents/`): `poteto-agent`, `comment-sicko`, `local-worker`.
 - **Always-On Cursor Rules (3)** (`rules/`): `auto-graphify.mdc`, `local-aide.mdc`, `dual-output-bro.mdc`.
+- **Custom Auto-Graphify Engine** (`graphify/`):
+  - Custom fork of Graphify (`v0.9.130` + `graphify/auto/`) providing zero-LLM-cost auto-updating shared AST codebase graphs (`graphify-out/graph.json`), fast-path Antigravity & Cursor hooks (`hook_fastpath.py`, `adapters.py`, `worker.py`, `delta.py`, `seed.py`, `guardrails.py`), compact rule/skill templates, and `tests/auto/`.
 - **Local-Aide Runtime, Dashboard & Qwen4 Training Suite** (`local-aide/`):
   - **MCP Server, Hooks & Swarms** (`local-aide/scripts/`, `local-aide/hooks/`, `local-aide/device-modes/`): Local Ollama `qwen4-35b-a3b:iq4xs` MCP tools, PreToolUse/PostToolUse compression & guard hooks, circuit breaker, cloud gateway, and multi-agent local runners.
   - **LocalAideMonitor Dashboard** (`local-aide/monitor/`): Native Windows WPF app (`LocalAideMonitor.csproj` + xUnit tests) displaying real-time tokens/s, GPU/VRAM graphs, active & recent tasks, cumulative training/testing loss curves, fit verdict & auto-controller status, `±95% CI`, fresh unseen loss, per-category breakdown, and sealed blind audit metrics.
@@ -25,11 +27,14 @@ python scripts/install-cursor.py --verify
 
 This links `~/.cursor/plugins/local/jstack` to this repo, switches `~/.cursor/skills/` over to JStack junctions (removing old loose copies), syncs `rules/*.mdc` and `agents/*.md`, and preserves your existing `~/.cursor/hooks.json` and `~/.cursor/mcp.json`.
 
-## Local-Aide Setup & Verification
+## Setup & Verification
 
-See [`local-aide/README.md`](local-aide/README.md) for installing the Local-Aide MCP server, hooks, and WPF monitor dashboard.
+See [`local-aide/README.md`](local-aide/README.md) for Local-Aide setup and [`graphify/README.md`](graphify/README.md) for Auto-Graphify editable installation (`pip install -e ./graphify`).
 
 ```powershell
+# Run Auto-Graphify custom engine tests
+python -m pytest graphify/tests/auto
+
 # Run LocalAideMonitor C# unit tests
 dotnet test local-aide/monitor/Tests/LocalAideMonitor.Tests.csproj
 
