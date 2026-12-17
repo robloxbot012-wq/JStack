@@ -30,7 +30,7 @@ public sealed record CachedFileEntry(
 
 public sealed class IncrementalCacheStore
 {
-    public const int CurrentParserVersion = 2;
+    public const int CurrentParserVersion = 3;
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
