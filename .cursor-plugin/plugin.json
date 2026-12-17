@@ -18,5 +18,7 @@
     "newproject",
     "skills"
   ],
-  "category": "developer-tools"
+  "category": "developer-tools",
+  "skills": "./skills/",
+  "agents": "./agents/"
 }

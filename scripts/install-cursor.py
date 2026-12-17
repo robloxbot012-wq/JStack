@@ -112,11 +112,16 @@ def verify_cursor(home_dir: Path | None = None) -> dict:
 
     assert not missing, f"Missing Cursor skills: {missing}"
     assert plugin_manifest.is_file(), f"Missing plugin manifest: {plugin_manifest}"
+    manifest = json.loads(plugin_manifest.read_text(encoding="utf-8"))
+    assert manifest.get("skills") == "./skills/", manifest.get("skills")
+    assert manifest.get("agents") == "./agents/", manifest.get("agents")
     assert hooks_ok and mcp_ok
     return {
         "verified": True,
         "skills_count": len(actual_skills),
         "plugin_manifest_ok": True,
+        "plugin_skills": manifest["skills"],
+        "plugin_agents": manifest["agents"],
         "hooks_json_ok": hooks_ok,
         "mcp_json_ok": mcp_ok,
         "rules": sorted(f.name for f in (croot / "rules").glob("*.mdc")),
