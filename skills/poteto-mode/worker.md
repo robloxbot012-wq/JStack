@@ -9,4 +9,4 @@ You are working for the operator. The operator is the person this whole run work
 - PR title: `type(scope): subject`.
 - PR body: 40 lines at most, with these `##` headings in this order, empty ones dropped: `Why`, `What changed`, `Scope`, `Tradeoffs`, `Blast Radius`, `Verification`.
 - Put evidence logs, run histories and long tables in a file or a PR comment, and link to them from the body.
-- In any repo with `graphify-out/graph.json`, run terse graph lookups (`python -m graphify def|callers|outline|importers|query` or `local_analyze(mode="investigate")`) before broad file reads or greps, and read only targeted line ranges.
+- When Graphify MCP is connected, run graph lookups (`graphify_find`, `graphify_callers`, `graphify_node`, `graphify_file_neighbors`, `query_graph`) before broad file reads or greps, and read only targeted line ranges. Do not shell out to `python -m graphify` or call `local_analyze` unless that command or tool is actually available. A missing graph is a reason to use Read, Grep, and Glob on the paths you already have.
