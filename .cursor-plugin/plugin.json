@@ -1,0 +1,22 @@
+{
+  "name": "jstack",
+  "displayName": "JStack",
+  "version": "1.0.0",
+  "description": "Unified Jaydon agent stack merging P-Stack, Auto-Graphify, local-aide, apple-design, and /newproject with Cursor and Antigravity compatibility.",
+  "author": {
+    "name": "robloxbot012-wq"
+  },
+  "repository": "https://github.com/robloxbot012-wq/JStack",
+  "license": "MIT",
+  "keywords": [
+    "jstack",
+    "pstack",
+    "poteto-mode",
+    "auto-graphify",
+    "local-aide",
+    "apple-design",
+    "newproject",
+    "skills"
+  ],
+  "category": "developer-tools"
+}

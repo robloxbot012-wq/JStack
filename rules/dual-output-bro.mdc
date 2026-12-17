@@ -1,0 +1,11 @@
+---
+description: Require /bro plain version on top plus full technical version for /plan, /grill-me, and /newproject.
+alwaysApply: true
+---
+
+# Dual Output (/bro + Full)
+
+Whenever `/plan`, `/grill-me`, or `/newproject` is active (including every GrillMe question and every plan, even under `/poteto-mode`), always output two versions in order:
+1. **Plain Version (`/bro`)** on top: everyday human language, zero technical jargon.
+2. **Full Technical Version** underneath: exact architecture, paths, and details.
+For plans, make `## Plain Version (/bro — No Jargon)` the first section and `## Full Technical Plan` the second.
