@@ -1,0 +1,309 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using LocalAideMonitor.Domain;
+using LocalAideMonitor.Models;
+using LocalAideMonitor.Theming;
+
+namespace LocalAideMonitor.Views;
+
+public partial class LocalInferenceView : UserControl
+{
+    private StatsSnapshot _lastSnap = new();
+    private string _lastActiveTasksFingerprint = "";
+    private string _lastRecentJobsFingerprint = "";
+
+    public LocalInferenceView()
+    {
+        InitializeComponent();
+        Loaded += (_, _) => ThemeManager.Instance.ThemeChanged += OnThemeChanged;
+        Unloaded += (_, _) => ThemeManager.Instance.ThemeChanged -= OnThemeChanged;
+    }
+
+    private void OnThemeChanged(AppAppearance _)
+    {
+        _lastActiveTasksFingerprint = "";
+        _lastRecentJobsFingerprint = "";
+        Render(_lastSnap);
+    }
+
+    public void Render(StatsSnapshot s)
+    {
+        _lastSnap = s;
+
+        SetText(KpiTps, $"{s.CurrentTps:0.0}");
+        double lastJobTps = s.RecentJobs.FirstOrDefault(r => r.TokensPerSec > 0.1)?.TokensPerSec ?? 0;
+        SetText(KpiTpsSub, $"Last {lastJobTps:0.0} • Avg {s.AvgTps:0.0} • Peak {s.PeakTps:0.0}");
+        SetText(KpiSlots, $"{s.ActiveSlots} / {s.MaxSlots}");
+        SetText(KpiModelSub, s.LoadedModels.FirstOrDefault()?.Name ?? "No model in VRAM");
+        SetText(KpiSaved, Formatters.FormatCount(s.TotalTokensSaved));
+        SetText(KpiSavedSub, $"Today: {Formatters.FormatCount(s.TodayTokensSaved)} • {s.TotalCalls} calls");
+
+        SetText(KpiGpu, s.Gpu.Available ? $"{s.Gpu.UtilizationPct}%" : "—");
+        SetText(KpiTemp, (s.Gpu.Available && s.Gpu.TempC > 0.1) ? $"{s.Gpu.TempC:0.0}°C" : "");
+        SetText(KpiGpuSub, s.Gpu.Available
+            ? $"VRAM {s.Gpu.VramUsedMb / 1024.0:0.0}/{s.Gpu.VramTotalMb / 1024.0:0.0}GB • Cache {s.CacheHitRatePct:0.0}%"
+            : $"Cache hit: {s.CacheHitRatePct:0.0}%");
+
+        TpsChartLabel.Text = $"Now {s.CurrentTps:0.0} • Peak {s.PeakTps:0.0} tok/s";
+        double vramPct = (s.Gpu.Available && s.Gpu.VramTotalMb > 0) ? (s.Gpu.VramUsedMb * 100.0 / s.Gpu.VramTotalMb) : 0;
+        GpuChartLabel.Text = $"GPU {(s.Gpu.Available ? s.Gpu.UtilizationPct : 0)}% • VRAM {vramPct:0.0}%";
+
+        DrawCharts(s);
+        RenderActiveTasks(s);
+        RenderModeBreakdown(s.ModeBreakdown);
+        RenderRecentJobs(s.RecentJobs);
+    }
+
+    public void DrawCharts(StatsSnapshot s)
+    {
+        if (Visibility != Visibility.Visible) return;
+
+        double tpsMax = Math.Max(20, (s.TpsHistory.Count > 0 ? s.TpsHistory.Max() : 0) * 1.18);
+        var green = LocalChartRenderer.GetBrushColor(this, "SignalLocal", Color.FromRgb(52, 208, 88));
+        var blue = LocalChartRenderer.GetBrushColor(this, "AccentPrimary", Color.FromRgb(71, 163, 255));
+        var purple = LocalChartRenderer.GetBrushColor(this, "SignalGitHub", Color.FromRgb(192, 132, 252));
+
+        LocalChartRenderer.DrawHighFidelityChart(this, TpsCanvas, s.TpsHistory, null, tpsMax, green, blue, "t/s");
+        LocalChartRenderer.DrawHighFidelityChart(this, GpuCanvas, s.GpuHistory, s.VramHistory, 100.0, blue, purple, "%");
+    }
+
+    private void Charts_SizeChanged(object sender, SizeChangedEventArgs e) => DrawCharts(_lastSnap);
+
+    private void RenderActiveTasks(StatsSnapshot s)
+    {
+        var jobs = s.ActiveJobs ?? new List<ActiveJob>();
+        var ts = s.TrainingStatus;
+        var trainState = (ts?.State ?? "idle").Trim().ToLowerInvariant();
+        bool isTraining = trainState == "running" || trainState == "evaluating";
+
+        int taskCount = jobs.Count + (isTraining ? 1 : 0);
+        if (taskCount > 0)
+        {
+            CurrentTasksBadge.Text = isTraining && jobs.Count == 0 ? "Training active" : $"{taskCount} running";
+            CurrentTasksBadge.SetResourceReference(TextBlock.ForegroundProperty, isTraining ? "AccentPrimary" : "SignalLocal");
+        }
+        else
+        {
+            CurrentTasksBadge.Text = "Idle";
+            CurrentTasksBadge.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
+        }
+
+        string activeFp = $"{trainState}|{ts?.Stage}|{ts?.ElapsedSec}|{(isTraining ? s.Gpu.UtilizationPct : 0)}|" +
+            string.Join(";", jobs.Select(j => $"{j.JobId}:{j.LiveTps:0.0}:{j.ElapsedSec}:{j.Summary}"));
+        if (activeFp == _lastActiveTasksFingerprint && ActiveTasksPanel.Children.Count > 0) return;
+        _lastActiveTasksFingerprint = activeFp;
+
+        ActiveTasksPanel.Children.Clear();
+        var textSecondary = (Brush)FindResource("TextSecondary");
+        var textPrimary = (Brush)FindResource("TextPrimary");
+        var accentBlue = (Brush)FindResource("AccentPrimary");
+        var accentGreen = (Brush)FindResource("SignalLocal");
+
+        if (taskCount == 0)
+        {
+            ActiveTasksPanel.Children.Add(LocalChartRenderer.CreateSelectableBox(
+                this, $"All {Math.Max(1, s.MaxSlots)} local worker slots are idle.", textSecondary, 12, margin: new Thickness(0, 6, 0, 0)));
+            return;
+        }
+
+        if (isTraining && ts != null)
+        {
+            int elapsed = ts.ElapsedSec;
+            if (elapsed <= 0 && DateTimeOffset.TryParse(ts.StartedUtc, out var dto))
+                elapsed = Math.Max(0, (int)(DateTimeOffset.UtcNow - dto).TotalSeconds);
+            string stageText = LocalTrainingView.FormatTrainingStage(ts.Stage ?? "", trainState);
+
+            var tCard = new Border
+            {
+                Background = (Brush)FindResource("TintBlueBg"),
+                BorderBrush = accentBlue,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 6, 10, 6),
+                Margin = new Thickness(0, 0, 0, 5)
+            };
+            var tTop = new DockPanel();
+            var tRight = LocalChartRenderer.CreateSelectableBox(
+                this, $"GPU {s.Gpu.UtilizationPct}% • {Formatters.FormatDuration(elapsed)}", accentBlue, 11,
+                fontFamily: new FontFamily("Consolas"), hAlign: HorizontalAlignment.Right, margin: new Thickness(10, 0, 0, 0));
+            DockPanel.SetDock(tRight, Dock.Right);
+            tTop.Children.Add(tRight);
+            tTop.Children.Add(LocalChartRenderer.CreateSelectableBox(
+                this, $"TRAINING • Qwen4 LoRA — {stageText}", accentBlue, 12, fontWeight: FontWeights.SemiBold));
+            tCard.Child = tTop;
+            ActiveTasksPanel.Children.Add(tCard);
+        }
+
+        foreach (var j in jobs)
+        {
+            var card = new Border
+            {
+                Background = (Brush)FindResource("SurfaceCardElevated"),
+                BorderBrush = (Brush)FindResource("BorderHairline"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 6, 10, 6),
+                Margin = new Thickness(0, 0, 0, 5)
+            };
+            var top = new DockPanel();
+            var right = LocalChartRenderer.CreateSelectableBox(
+                this, j.LiveTps > 0.1 ? $"{j.LiveTps:0.0} t/s • {j.ElapsedSec}s" : $"prefill • {j.ElapsedSec}s",
+                j.LiveTps > 0.1 ? accentGreen : accentBlue, 11,
+                fontFamily: new FontFamily("Consolas"), hAlign: HorizontalAlignment.Right, margin: new Thickness(10, 0, 0, 0));
+            DockPanel.SetDock(right, Dock.Right);
+            top.Children.Add(right);
+
+            bool isLocalAgent = string.Equals(j.Mode, "local-agent", StringComparison.OrdinalIgnoreCase);
+            string labelText = isLocalAgent
+                ? $"Slot {j.Slot} • LOCAL AGENT • {j.Summary}"
+                : $"Slot {j.Slot} • {j.Mode.ToUpperInvariant()} • {j.SourceHost} — {j.Summary}";
+            top.Children.Add(LocalChartRenderer.CreateSelectableBox(
+                this, labelText, isLocalAgent ? accentGreen : textPrimary, 12, tooltip: labelText));
+            card.Child = top;
+            ActiveTasksPanel.Children.Add(card);
+        }
+    }
+
+    private void RenderModeBreakdown(List<ModeStat> modes)
+    {
+        ModeBreakdownPanel.Children.Clear();
+        var textSecondary = (Brush)FindResource("TextSecondary");
+        var textPrimary = (Brush)FindResource("TextPrimary");
+
+        if (modes.Count == 0)
+        {
+            ModeBreakdownPanel.Children.Add(new TextBlock { Text = "No tool usage recorded yet.", Foreground = textSecondary, FontSize = 12 });
+            return;
+        }
+        int maxCount = Math.Max(1, modes.Max(m => m.Count));
+        foreach (var m in modes)
+        {
+            var block = new StackPanel { Margin = new Thickness(0, 0, 0, 9) };
+            var header = new DockPanel();
+            header.Children.Add(new TextBlock { Text = m.Mode, FontSize = 12, FontWeight = FontWeights.Medium, Foreground = textPrimary });
+            var right = new TextBlock
+            {
+                Text = $"{m.Count} ({Formatters.FormatCount(m.TokensSaved)} tok)",
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 11,
+                Foreground = textSecondary,
+                HorizontalAlignment = HorizontalAlignment.Right
+            };
+            DockPanel.SetDock(right, Dock.Right);
+            header.Children.Add(right);
+            block.Children.Add(header);
+
+            var barBg = new Border { Background = (Brush)FindResource("SurfaceControl"), Height = 6, CornerRadius = new CornerRadius(3), Margin = new Thickness(0, 4, 0, 0) };
+            var barFill = new Border
+            {
+                Background = (Brush)FindResource("AccentPrimary"),
+                Height = 6,
+                CornerRadius = new CornerRadius(3),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Width = Math.Max(8, 220.0 * m.Count / maxCount)
+            };
+            barBg.Child = barFill;
+            block.Children.Add(barBg);
+            ModeBreakdownPanel.Children.Add(block);
+        }
+    }
+
+    private void RenderRecentJobs(List<TelemetryEvent> jobs)
+    {
+        var top25 = jobs.Take(25).ToList();
+        var nowUtc = DateTimeOffset.UtcNow;
+        var ages = top25.Select(ev => Formatters.FormatTimeAgo(ev.Ts, nowUtc)).ToList();
+        string fp = string.Join(";", top25.Select((ev, i) => $"{ev.JobId}:{ev.Ts}:{ev.Status}:{ev.Summary}:{ev.TokensPerSec:0.0}:{ages[i]}"));
+        if (fp == _lastRecentJobsFingerprint && RecentJobsPanel.Children.Count > 0) return;
+        _lastRecentJobsFingerprint = fp;
+
+        RecentJobsPanel.Children.Clear();
+        var textSecondary = (Brush)FindResource("TextSecondary");
+        var textPrimary = (Brush)FindResource("TextPrimary");
+
+        if (top25.Count == 0)
+        {
+            RecentJobsPanel.Children.Add(LocalChartRenderer.CreateSelectableBox(this, "No completed jobs yet.", textSecondary, 12));
+            return;
+        }
+
+        var mono = new FontFamily("Consolas");
+        var redBrush = (Brush)FindResource("SignalDanger");
+        var redBadgeBg = (Brush)FindResource("TintDangerBg");
+        var warnBg = (Brush)FindResource("TintWarningBg");
+        var cardAlt = (Brush)FindResource("SurfaceControl");
+
+        for (int i = 0; i < top25.Count; i++)
+        {
+            var ev = top25[i];
+            bool failed = IsFailedJobStatus(ev.Status);
+            string ageText = ages[i];
+            string exactLocal = DateTimeOffset.TryParse(ev.Ts, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dto)
+                ? dto.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")
+                : ev.Ts;
+
+            var row = new Grid { Margin = new Thickness(0, 0, 0, 6) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(66) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(88) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(68) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(62) });
+
+            var badge = new Border
+            {
+                Background = failed ? redBadgeBg : (ev.CacheHit ? warnBg : cardAlt),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(6, 2, 6, 2),
+                HorizontalAlignment = HorizontalAlignment.Left
+            };
+            badge.Child = new TextBlock
+            {
+                Text = failed ? "failed" : (ev.CacheHit ? "cache" : ev.Mode),
+                FontFamily = mono,
+                FontSize = 10.5,
+                Foreground = failed ? redBrush : (ev.CacheHit ? (Brush)FindResource("SignalWarning") : (Brush)FindResource("AccentPrimary"))
+            };
+            Grid.SetColumn(badge, 0);
+
+            string rawSum = string.IsNullOrWhiteSpace(ev.Summary) ? $"{ev.Mode} ({ev.SourceHost})" : ev.Summary;
+            string sumText = failed && !rawSum.StartsWith("[FAILED]", StringComparison.OrdinalIgnoreCase) ? $"[FAILED] {rawSum}" : rawSum;
+            var sum = LocalChartRenderer.CreateSelectableBox(this, sumText, failed ? redBrush : textPrimary, 12, margin: new Thickness(6, 0, 8, 0), tooltip: failed ? $"Status: {ev.Status}\n{sumText}" : sumText);
+            Grid.SetColumn(sum, 1);
+
+            long savedTok = Math.Max(0, ev.PromptTokens + ev.CompletionTokens);
+            string savedText = savedTok > 0 ? $"+{Formatters.FormatCount(savedTok)} saved" : "0 saved";
+            var toks = LocalChartRenderer.CreateSelectableBox(this, savedText, failed ? redBrush : (savedTok > 0 ? (Brush)FindResource("SignalGitHub") : textSecondary), 11, fontFamily: mono, hAlign: HorizontalAlignment.Right);
+            Grid.SetColumn(toks, 2);
+
+            var spd = LocalChartRenderer.CreateSelectableBox(this, ev.TokensPerSec > 0.1 ? $"{ev.TokensPerSec:0.0} t/s" : $"{ev.DurationMs}ms", failed ? redBrush : (ev.TokensPerSec > 0.1 ? (Brush)FindResource("SignalLocal") : textSecondary), 11, fontFamily: mono, hAlign: HorizontalAlignment.Right);
+            Grid.SetColumn(spd, 3);
+
+            var ago = LocalChartRenderer.CreateSelectableBox(this, ageText, failed ? redBrush : textSecondary, 11, fontFamily: mono, hAlign: HorizontalAlignment.Right, tooltip: exactLocal);
+            Grid.SetColumn(ago, 4);
+
+            row.Children.Add(badge);
+            row.Children.Add(sum);
+            row.Children.Add(toks);
+            row.Children.Add(spd);
+            row.Children.Add(ago);
+            RecentJobsPanel.Children.Add(row);
+        }
+    }
+
+    private static bool IsFailedJobStatus(string? status)
+    {
+        if (string.IsNullOrWhiteSpace(status)) return false;
+        var s = status.Trim().ToLowerInvariant();
+        return s != "done" && s != "ok" && s != "success" && s != "completed";
+    }
+
+    private static void SetText(TextBox tb, string value)
+    {
+        if (!string.Equals(tb.Text, value, StringComparison.Ordinal)) tb.Text = value;
+    }
+}

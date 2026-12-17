@@ -1,0 +1,30 @@
+# Runtime state, logs, caches, and secrets
+state/
+out/
+inbox/
+graphify-out/
+.cursor/
+.unlazy/
+config.json
+*.log
+*.jsonl
+!training-staging/gold.jsonl
+!training-staging/benchmarks/*.jsonl
+
+# Python caches & virtualenvs
+__pycache__/
+*.pyc
+.venv/
+
+# .NET build & publish outputs
+monitor/bin/
+monitor/obj/
+monitor/dist/
+monitor/dist-stage/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+
+monitor/**/bin/
+monitor/**/obj/

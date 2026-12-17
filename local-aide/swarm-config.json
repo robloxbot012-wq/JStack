@@ -1,0 +1,53 @@
+{
+  "localAgentsFirst": 4,
+  "modelLadder": [
+    "Claude Opus 5.5 (High)",
+    "Gemini 4 Carbon (High)",
+    "Gemini 4 Carbon (Medium)",
+    "Gemini 4 Neon (High)",
+    "Gemini 4 Neon (Medium)",
+    "Gemini 4 Hydrogen (High)",
+    "Gemini 4 Hydrogen (Medium)",
+    "Gemini 4 Hydrogen (Low)"
+  ],
+  "tiersBelowOrchestrator": 1,
+  "cloudModelFloor": "Gemini 4 Hydrogen (Medium)",
+  "routing": {
+    "stage1": "first_4_always_local",
+    "stage2": "dynamic_local_and_cloud",
+    "alwaysLocalPolicy": "Always route long, tedious, easy, high-token-volume tasks to local qwen4 agents (up to 4 concurrent slots; alert orchestrator as soon as any slot frees up so cloud decides what runs next).",
+    "localAlwaysTasks": [
+      "multi-file boilerplate, CRUD, repetitive edits, bulk renames, migrations",
+      "unit tests, test fixtures, schema/type/config updates",
+      "documentation, READMEs, comments, docstrings, changelogs",
+      "formatting/lint cleanup, bulk file reading, grep/diff/log triage"
+    ],
+    "cloudEligibleTasks": [
+      "ambiguous architecture & system design decisions",
+      "deep cross-system debugging, race conditions, OOM/GPU/kernel/SSH infra",
+      "high-risk security audits and final integration verification"
+    ]
+  },
+  "agent": {
+    "maxSteps": 60,
+    "maxMinutes": 30,
+    "commandAllowList": [
+      "dotnet build",
+      "dotnet test",
+      "npm test",
+      "npm run",
+      "node",
+      "npx",
+      "python -m pytest",
+      "python -m py_compile",
+      "pytest",
+      "powershell -NoProfile -Command",
+      "pwsh",
+      "cargo check",
+      "cargo test",
+      "go test",
+      "git status",
+      "git diff"
+    ]
+  }
+}

@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Pure-Python unit tests for eval_metrics.py (zero torch)."""
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import eval_metrics as em
+
+
+class EvalMetricsTests(unittest.TestCase):
+    def test_length_invariance_and_category_weighting(self) -> None:
+        # 1 giant 1200-token reasoning task (loss 1.2) + 1 short 20-token reasoning task (loss 0.4)
+        # + 2 short 25-token local_aide tasks (loss 0.5)
+        results = [
+            em.TaskEvalResult("r1", "reasoning", nll_sum=1200 * 1.2, token_count=1200),
+            em.TaskEvalResult("r2", "reasoning", nll_sum=20 * 0.4, token_count=20),
+            em.TaskEvalResult("l1", "local_aide", nll_sum=25 * 0.5, token_count=25),
+            em.TaskEvalResult("l2", "local_aide", nll_sum=25 * 0.5, token_count=25),
+        ]
+        summary = em.summarize_eval(results, category_weights={"reasoning": 0.5, "local_aide": 0.5})
+        # Raw micro average is completely hijacked by r1 (~1.16)
+        self.assertGreater(summary.micro_loss, 1.14)
+        # Category-balanced macro: reasoning mean = (1.2 + 0.4)/2 = 0.8, local_aide = 0.5 -> 0.5*0.8 + 0.5*0.5 = 0.65
+        self.assertAlmostEqual(summary.macro_loss, 0.65, places=4)
+        self.assertAlmostEqual(summary.categories["local_aide"].weight, 0.5, places=4)
+        self.assertAlmostEqual(summary.categories["reasoning"].macro_loss, 0.8, places=4)
+
+    def test_paired_se_is_much_tighter_than_unpaired_se(self) -> None:
+        # Wide task difficulty spread (0.2 .. 1.4), but consistent -0.02 improvement across every task
+        ref_losses = {}
+        curr_results = []
+        cats = ["coding", "reasoning", "science", "general", "local_aide"]
+        for i in range(50):
+            cat = cats[i % len(cats)]
+            base_l = 0.2 + 0.025 * i
+            tid = f"t{i}"
+            ref_losses[tid] = base_l
+            curr_l = base_l - 0.02 + (0.002 if i % 2 == 0 else -0.002)
+            curr_results.append(em.TaskEvalResult(tid, cat, nll_sum=curr_l * 100, token_count=100))
+
+        summary = em.summarize_eval(curr_results, ref_task_losses=ref_losses)
+        self.assertGreater(summary.macro_se, 0.03)
+        self.assertIsNotNone(summary.paired_se)
+        self.assertLess(summary.paired_se, 0.002)
+        self.assertLess(summary.paired_se, summary.macro_se / 10.0)
+        self.assertAlmostEqual(summary.paired_delta, -0.02, places=3)
+        self.assertLess(summary.paired_z, -10.0)
+
+    def test_noise_gated_is_statistically_better(self) -> None:
+        # Tiny noisy improvement (-0.002) with large paired SE (0.015) -> rejected!
+        ref_losses = {}
+        noisy_results = []
+        for i in range(40):
+            tid = f"t{i}"
+            ref_losses[tid] = 0.65
+            # Alternating +0.098 / -0.102 -> mean delta = -0.002, paired_se ~ 0.016, paired_z ~ -0.12
+            delta = 0.098 if i % 2 == 0 else -0.102
+            noisy_results.append(em.TaskEvalResult(tid, "coding", nll_sum=(0.65 + delta) * 50, token_count=50))
+        noisy_sum = em.summarize_eval(noisy_results, ref_task_losses=ref_losses)
+        ok_noisy, _ = em.is_statistically_better(noisy_sum, prev_best=0.65)
+        self.assertFalse(ok_noisy)
+
+        # Clean consistent -0.008 improvement -> accepted!
+        clean_results = [
+            em.TaskEvalResult(f"t{i}", "coding", nll_sum=(0.642 + (0.001 if i % 2 == 0 else -0.001)) * 50, token_count=50)
+            for i in range(40)
+        ]
+        clean_sum = em.summarize_eval(clean_results, ref_task_losses=ref_losses)
+        ok_clean, _ = em.is_statistically_better(clean_sum, prev_best=0.65)
+        self.assertTrue(ok_clean)
+
+    def test_audit_regression_gate(self) -> None:
+        ref = {f"a{i}": 0.60 for i in range(40)}
+        # Real +0.02 regression with tight SE -> blocked!
+        bad_res = [em.TaskEvalResult(f"a{i}", "coding", nll_sum=(0.62 + (0.002 if i % 2 == 0 else -0.002)) * 80, token_count=80) for i in range(40)]
+        bad_sum = em.summarize_eval(bad_res, ref_task_losses=ref)
+        reg, _ = em.is_audit_regressed(bad_sum, live_audit_loss=0.60)
+        self.assertTrue(reg)
+
+        # Small noise bump (+0.003) -> allowed!
+        ok_res = [em.TaskEvalResult(f"a{i}", "coding", nll_sum=0.603 * 80, token_count=80) for i in range(40)]
+        ok_sum = em.summarize_eval(ok_res, ref_task_losses=ref)
+        reg2, _ = em.is_audit_regressed(ok_sum, live_audit_loss=0.60)
+        self.assertFalse(reg2)
+
+    def test_anchor_fresh_drift_ema(self) -> None:
+        d1, ema1 = em.compute_anchor_fresh_drift(0.58, 0.61)
+        self.assertAlmostEqual(d1, 0.03, places=4)
+        self.assertAlmostEqual(ema1, 0.03, places=4)
+        d2, ema2 = em.compute_anchor_fresh_drift(0.56, 0.64, prev_drift_ema=ema1, alpha=0.4)
+        self.assertAlmostEqual(d2, 0.08, places=4)
+        self.assertAlmostEqual(ema2, 0.4 * 0.08 + 0.6 * 0.03, places=4)
+
+
+if __name__ == "__main__":
+    unittest.main()

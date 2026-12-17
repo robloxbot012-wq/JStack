@@ -1,0 +1,262 @@
+<UserControl x:Class="LocalAideMonitor.Controls.LossHistoryView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="{DynamicResource SurfaceWindow}"
+             Foreground="{DynamicResource TextPrimary}"
+             FontFamily="{StaticResource UiFontFamily}">
+    <UserControl.Resources>
+        <Style x:Key="CardStyle" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource SurfaceCard}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderHairline}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="Padding" Value="14"/>
+        </Style>
+        <Style x:Key="ViewButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource SurfaceControl}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderHairline}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="10,4"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="6"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SurfaceControlHover}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="SelectableText" TargetType="TextBox">
+            <Setter Property="IsReadOnly" Value="True"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Margin" Value="0"/>
+            <Setter Property="Cursor" Value="IBeam"/>
+            <Setter Property="IsTabStop" Value="False"/>
+            <Setter Property="SelectionBrush" Value="{DynamicResource AccentPrimary}"/>
+            <Setter Property="SelectionOpacity" Value="0.35"/>
+        </Style>
+    </UserControl.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Row 0: Controls Bar -->
+        <Grid Grid.Row="0" Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                <TextBlock Text="TOTAL SAVED TRAINING &amp; TESTING LOSS GRAPH"
+                           FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimary}"/>
+                <TextBox x:Name="SubtitleText" Style="{StaticResource SelectableText}"
+                         Text="Cumulative saved history across training runs"
+                         FontFamily="Consolas" FontSize="10.5" Foreground="{DynamicResource TextSecondary}" Margin="0,2,0,0"/>
+            </StackPanel>
+
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Border Background="{DynamicResource SurfaceControl}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="6" Padding="2" Margin="0,0,8,0">
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="AllRunsButton" Content="All Runs" Style="{StaticResource ViewButtonStyle}"
+                                BorderThickness="0" Padding="9,3" Click="AllRunsButton_Click"/>
+                        <Button x:Name="LatestRunButton" Content="Latest" Style="{StaticResource ViewButtonStyle}"
+                                BorderThickness="0" Padding="9,3" Background="Transparent" Click="LatestRunButton_Click"/>
+                    </StackPanel>
+                </Border>
+                <CheckBox x:Name="PromotedOnlyCheck" Content="Promoted Only" IsChecked="False"
+                          Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,10,0"
+                          FontSize="11" Checked="FilterOption_Changed" Unchecked="FilterOption_Changed"/>
+                <CheckBox x:Name="ShowRawCheck" Content="Raw Steps" IsChecked="True"
+                          Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,10,0"
+                          FontSize="11" Checked="PlotOption_Changed" Unchecked="PlotOption_Changed"/>
+                <CheckBox x:Name="ShowSmoothCheck" Content="Avg (5)" IsChecked="True"
+                          Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,10,0"
+                          FontSize="11" Checked="PlotOption_Changed" Unchecked="PlotOption_Changed"/>
+                <Button x:Name="SavePngButton" Content="Save PNG" Style="{StaticResource ViewButtonStyle}"
+                        Margin="0,0,6,0" Click="SavePngButton_Click"/>
+                <Button x:Name="RefreshButton" Content="Sync" Style="{StaticResource ViewButtonStyle}"
+                        Margin="0,0,6,0" Click="RefreshButton_Click"/>
+                <Button x:Name="PopOutButton" Content="Pop Out ↗" Style="{StaticResource ViewButtonStyle}"
+                        Click="PopOutButton_Click"/>
+            </StackPanel>
+        </Grid>
+
+        <!-- Row 1: Fit Diagnosis Banner -->
+        <Border x:Name="DiagnosisBanner" Grid.Row="1" Style="{StaticResource CardStyle}" Padding="12,9" Margin="0,0,0,10">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border x:Name="DiagnosisBadge" Grid.Column="0" CornerRadius="6" Padding="10,4" Margin="0,0,12,0"
+                        VerticalAlignment="Center" Background="{DynamicResource AccentButtonBg}">
+                    <TextBlock x:Name="DiagnosisBadgeText" Text="LOADING" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource OnAccentText}"/>
+                </Border>
+                <TextBox x:Name="DiagnosisExplanationText" Grid.Column="1" Style="{StaticResource SelectableText}"
+                         Text="Analyzing saved training and testing loss curves..."
+                         FontSize="11.5" Foreground="{DynamicResource TextPrimary}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+            </Grid>
+        </Border>
+
+        <!-- Row 2: 5 Overfit / Underfit KPI Cards -->
+        <UniformGrid Grid.Row="2" Columns="5" Margin="0,0,0,10">
+            <Border Style="{StaticResource CardStyle}" Padding="11,9" Margin="0,0,5,0">
+                <StackPanel>
+                    <TextBlock Text="TRAIN LOSS (AVG 5)" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}"/>
+                    <TextBox x:Name="KpiTrainLoss" Style="{StaticResource SelectableText}" Text="—"
+                             FontFamily="Consolas" FontSize="20" FontWeight="Bold" Foreground="{DynamicResource SignalGitHub}" Margin="0,3,0,1"/>
+                    <TextBox x:Name="KpiTrainSub" Style="{StaticResource SelectableText}" Text="Start — • Raw —"
+                             FontFamily="Consolas" FontSize="10.5" Foreground="{DynamicResource TextSecondary}"/>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardStyle}" Padding="11,9" Margin="5,0,5,0">
+                <StackPanel>
+                    <TextBlock Text="TESTING LOSS (LATEST)" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}"/>
+                    <TextBox x:Name="KpiTestLoss" Style="{StaticResource SelectableText}" Text="—"
+                             FontFamily="Consolas" FontSize="20" FontWeight="Bold" Foreground="{DynamicResource SignalCursor}" Margin="0,3,0,1"/>
+                    <TextBox x:Name="KpiTestSub" Style="{StaticResource SelectableText}" Text="Start — • Delta —"
+                             FontFamily="Consolas" FontSize="10.5" Foreground="{DynamicResource TextSecondary}"/>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardStyle}" Padding="11,9" Margin="5,0,5,0">
+                <StackPanel>
+                    <TextBlock Text="BEST TESTING LOSS" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}"/>
+                    <TextBox x:Name="KpiBestTest" Style="{StaticResource SelectableText}" Text="—"
+                             FontFamily="Consolas" FontSize="20" FontWeight="Bold" Foreground="{DynamicResource SignalLocal}" Margin="0,3,0,1"/>
+                    <TextBox x:Name="KpiBestSub" Style="{StaticResource SelectableText}" Text="Step — • vs Latest —"
+                             FontFamily="Consolas" FontSize="10.5" Foreground="{DynamicResource TextSecondary}"/>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardStyle}" Padding="11,9" Margin="5,0,5,0">
+                <StackPanel>
+                    <TextBlock Text="GAP (TEST - TRAIN)" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}"/>
+                    <TextBox x:Name="KpiGap" Style="{StaticResource SelectableText}" Text="—"
+                             FontFamily="Consolas" FontSize="20" FontWeight="Bold" Foreground="{DynamicResource AccentPrimary}" Margin="0,3,0,1"/>
+                    <TextBox x:Name="KpiGapSub" Style="{StaticResource SelectableText}" Text="Watch divergence over time"
+                             FontFamily="Consolas" FontSize="10.5" Foreground="{DynamicResource TextSecondary}"/>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource CardStyle}" Padding="11,9" Margin="5,0,0,0">
+                <StackPanel>
+                    <TextBlock Text="SAVED HISTORY" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}"/>
+                    <TextBox x:Name="KpiHistory" Style="{StaticResource SelectableText}" Text="0 steps"
+                             FontFamily="Consolas" FontSize="20" FontWeight="Bold" Foreground="{DynamicResource TextPrimary}" Margin="0,3,0,1"/>
+                    <TextBox x:Name="KpiHistorySub" Style="{StaticResource SelectableText}" Text="0 runs • 0 test evals"
+                             FontFamily="Consolas" FontSize="10.5" Foreground="{DynamicResource TextSecondary}"/>
+                </StackPanel>
+            </Border>
+        </UniformGrid>
+
+        <!-- Row 3: One Big Combined Chart -->
+        <Border x:Name="ChartExportContainer" Grid.Row="3" Style="{StaticResource CardStyle}" Padding="14,12" MinHeight="240">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <Grid Grid.Row="0" Margin="0,0,0,8">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse Width="8" Height="8" Fill="{DynamicResource SignalGitHub}" Margin="0,0,5,0"/>
+                        <TextBlock Text="Train (Avg 5)" FontSize="11" Foreground="{DynamicResource TextPrimary}" Margin="0,0,12,0"/>
+                        <Rectangle Width="11" Height="2" Fill="{DynamicResource SignalGitHub}" Opacity="0.55" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="Raw Steps" FontSize="11" Foreground="{DynamicResource TextSecondary}" Margin="0,0,12,0"/>
+                        <Ellipse Width="8" Height="8" Fill="{DynamicResource SignalCursor}" Margin="0,0,5,0"/>
+                        <TextBlock Text="Testing Loss (64 frozen)" FontSize="11" Foreground="{DynamicResource TextPrimary}" Margin="0,0,12,0"/>
+                        <Rectangle Width="11" Height="2" Fill="{DynamicResource SignalLocal}" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="Best Test / AA" FontSize="11" Foreground="{DynamicResource TextSecondary}" Margin="0,0,12,0"/>
+                        <Rectangle Width="9" Height="9" Fill="{DynamicResource FitHealthy}" Opacity="0.35" Margin="0,0,4,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="Healthy" FontSize="10.5" Foreground="{DynamicResource TextSecondary}" Margin="0,0,8,0"/>
+                        <Rectangle Width="9" Height="9" Fill="{DynamicResource FitOverfit}" Opacity="0.35" Margin="0,0,4,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="Overfit" FontSize="10.5" Foreground="{DynamicResource TextSecondary}" Margin="0,0,8,0"/>
+                        <Rectangle Width="9" Height="9" Fill="{DynamicResource FitUnderfit}" Opacity="0.35" Margin="0,0,4,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="Underfit" FontSize="10.5" Foreground="{DynamicResource TextSecondary}" Margin="0,0,8,0"/>
+                        <Rectangle Width="9" Height="9" Fill="{DynamicResource FitPlateau}" Opacity="0.35" Margin="0,0,4,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="Plateau" FontSize="10.5" Foreground="{DynamicResource TextSecondary}"/>
+                    </StackPanel>
+                    <TextBlock x:Name="HoverReadoutText"
+                               Text="Hover over graph to inspect exact step &amp; testing loss"
+                               FontFamily="Consolas" FontSize="10.5" Foreground="{DynamicResource TextSecondary}"
+                               HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                </Grid>
+
+                <Canvas x:Name="BigLossCanvas" Grid.Row="1" Background="Transparent" ClipToBounds="True"
+                        SizeChanged="BigLossCanvas_SizeChanged"
+                        MouseMove="BigLossCanvas_MouseMove"
+                        MouseLeave="BigLossCanvas_MouseLeave"/>
+            </Grid>
+        </Border>
+
+        <!-- Row 4: Per-Model / Run Breakdown (All Models, Promoted & Non-Promoted) -->
+        <Border Grid.Row="4" Style="{StaticResource CardStyle}" Padding="12,9" Margin="0,10,0,0">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <Grid Grid.Row="0" Margin="0,0,0,6">
+                    <TextBlock Text="ALL TRAINED MODELS &amp; RUNS" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="RunsListCountText" Text="0 models" FontFamily="Consolas" FontSize="10.5" Foreground="{DynamicResource TextSecondary}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                </Grid>
+
+                <Grid Grid.Row="1" Margin="4,0,14,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="1.4*"/>
+                        <ColumnDefinition Width="0.75*"/>
+                        <ColumnDefinition Width="0.85*"/>
+                        <ColumnDefinition Width="1.5*"/>
+                        <ColumnDefinition Width="1.7*"/>
+                        <ColumnDefinition Width="0.55*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="MODEL / RUN" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource TextTertiary}"/>
+                    <TextBlock Grid.Column="1" Text="STATUS" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource TextTertiary}"/>
+                    <TextBlock Grid.Column="2" Text="TRAIN TIME" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource TextTertiary}"/>
+                    <TextBlock Grid.Column="3" Text="TRAIN LOSS" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource TextTertiary}"/>
+                    <TextBlock Grid.Column="4" Text="TESTING LOSS" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource TextTertiary}"/>
+                    <TextBlock Grid.Column="5" Text="AA" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource TextTertiary}" HorizontalAlignment="Right"/>
+                </Grid>
+
+                <ScrollViewer Grid.Row="2" MaxHeight="145" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="RunsListPanel"/>
+                </ScrollViewer>
+            </Grid>
+        </Border>
+
+        <!-- Row 5: Footer Status -->
+        <Grid Grid.Row="5" Margin="0,6,0,0">
+            <TextBox x:Name="FooterStatusText" Style="{StaticResource SelectableText}"
+                     Text="Saved JSON: —" FontFamily="Consolas" FontSize="10.5" Foreground="{DynamicResource TextSecondary}"/>
+        </Grid>
+    </Grid>
+</UserControl>
