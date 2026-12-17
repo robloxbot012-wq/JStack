@@ -17,6 +17,7 @@ public sealed class SavedLossSession
     [JsonPropertyName("version")] public string Version { get; set; } = "";
     [JsonPropertyName("loraConfig")] public string LoraConfig { get; set; } = "";
     [JsonPropertyName("round")] public int Round { get; set; }
+    [JsonPropertyName("elapsedSec")] public int ElapsedSec { get; set; }
     [JsonPropertyName("promoted")] public bool Promoted { get; set; }
     [JsonPropertyName("aaScore")] public double? AaScore { get; set; }
     [JsonPropertyName("trainLosses")] public List<double> TrainLosses { get; set; } = new();
@@ -47,6 +48,16 @@ public sealed class SessionBoundaryMarker
     public string Label { get; init; } = "";
     public bool Promoted { get; init; }
     public double? AaScore { get; init; }
+    public int Round { get; init; }
+    public int ElapsedSec { get; init; }
+    public string DurationText { get; init; } = "—";
+    public int TrainSteps { get; init; }
+    public double? StartTrainLoss { get; init; }
+    public double? EndTrainLoss { get; init; }
+    public int TestEvals { get; init; }
+    public double? StartTestLoss { get; init; }
+    public double? BestTestLoss { get; init; }
+    public double? EndTestLoss { get; init; }
 }
 
 public sealed class FitRegionSegment
@@ -177,6 +188,7 @@ public sealed class LossHistoryStore
                     Version = version,
                     LoraConfig = (ts.LoraConfigSummary ?? "").Trim(),
                     Round = ts.Round,
+                    ElapsedSec = Math.Max(0, ts.ElapsedSec),
                     Promoted = string.Equals(ts.State, "promoted", StringComparison.OrdinalIgnoreCase) || ts.PromotedCount > 0,
                     AaScore = ts.CurrentIntelligenceScore,
                     TrainLosses = train,
@@ -217,6 +229,11 @@ public sealed class LossHistoryStore
                 if (ts.Round > existing.Round)
                 {
                     existing.Round = ts.Round;
+                    changed = true;
+                }
+                if (ts.ElapsedSec > existing.ElapsedSec)
+                {
+                    existing.ElapsedSec = ts.ElapsedSec;
                     changed = true;
                 }
                 bool isPromoted = string.Equals(ts.State, "promoted", StringComparison.OrdinalIgnoreCase) || ts.PromotedCount > 0;
@@ -280,6 +297,7 @@ public sealed class LossHistoryStore
                         changed = true;
                     }
                     if (rs.Round > local.Round) { local.Round = rs.Round; changed = true; }
+                    if (rs.ElapsedSec > local.ElapsedSec) { local.ElapsedSec = rs.ElapsedSec; changed = true; }
                     if (rs.Promoted && !local.Promoted) { local.Promoted = true; changed = true; }
                     if (rs.FitTimeline != null && rs.FitTimeline.Count > 0)
                     {
@@ -356,23 +374,36 @@ public sealed class LossHistoryStore
             string shortVer = string.IsNullOrWhiteSpace(sess.Version) ? $"Run {si + 1}" : sess.Version;
             string dateTag = FormatShortDate(sess.StartedUtc);
             string label = string.IsNullOrWhiteSpace(dateTag) ? shortVer : $"{shortVer} ({dateTag})";
+            int elapsedSec = GetEffectiveElapsedSec(sess);
+            string durationText = FormatDuration(elapsedSec);
+            string stepLabel = elapsedSec > 0 ? $"{label} • {durationText}" : label;
+
+            var sTrain = sess.TrainLosses ?? new List<double>();
+            var sTest = sess.TestLosses ?? new List<double>();
+            var sTestIdx = NormalizeStepIndices(sess.TestStepIndices, sTest.Count, sTrain.Count);
 
             boundaries.Add(new SessionBoundaryMarker
             {
                 GlobalIndex = offset,
                 Label = label,
                 Promoted = sess.Promoted,
-                AaScore = sess.AaScore
+                AaScore = sess.AaScore,
+                Round = sess.Round,
+                ElapsedSec = elapsedSec,
+                DurationText = durationText,
+                TrainSteps = sTrain.Count,
+                StartTrainLoss = sTrain.Count > 0 ? sTrain[0] : null,
+                EndTrainLoss = sTrain.Count > 0 ? sTrain[^1] : null,
+                TestEvals = sTest.Count,
+                StartTestLoss = sTest.Count > 0 ? sTest[0] : null,
+                BestTestLoss = sTest.Count > 0 ? sTest.Min() : null,
+                EndTestLoss = sTest.Count > 0 ? sTest[^1] : null
             });
-
-            var sTrain = sess.TrainLosses ?? new List<double>();
-            var sTest = sess.TestLosses ?? new List<double>();
-            var sTestIdx = NormalizeStepIndices(sess.TestStepIndices, sTest.Count, sTrain.Count);
 
             for (int i = 0; i < sTrain.Count; i++)
             {
                 rawTrain.Add(sTrain[i]);
-                stepLabels.Add(label);
+                stepLabels.Add(stepLabel);
             }
 
             int span = Math.Max(1, sTrain.Count);
@@ -458,6 +489,31 @@ public sealed class LossHistoryStore
             CorrectionMarkers = correctionMarkers,
             Diagnosis = diag
         };
+    }
+
+    public static int GetEffectiveElapsedSec(SavedLossSession sess)
+    {
+        if (sess.ElapsedSec > 0) return sess.ElapsedSec;
+        if (!string.IsNullOrWhiteSpace(sess.StartedUtc) &&
+            !string.IsNullOrWhiteSpace(sess.UpdatedUtc) &&
+            DateTimeOffset.TryParse(sess.StartedUtc, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out var startDto) &&
+            DateTimeOffset.TryParse(sess.UpdatedUtc, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out var endDto))
+        {
+            double secs = (endDto - startDto).TotalSeconds;
+            if (secs > 0 && secs < 7 * 86400)
+                return (int)Math.Round(secs);
+        }
+        return 0;
+    }
+
+    public static string FormatDuration(int elapsedSec)
+    {
+        if (elapsedSec <= 0) return "—";
+        if (elapsedSec < 60) return $"{elapsedSec}s";
+        if (elapsedSec < 3600) return $"{elapsedSec / 60}m {elapsedSec % 60:00}s";
+        return $"{elapsedSec / 3600}h {(elapsedSec % 3600) / 60:00}m";
     }
 
     public static string FormatFitLabel(string? state, string? subtype)

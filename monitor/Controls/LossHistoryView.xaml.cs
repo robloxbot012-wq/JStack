@@ -22,7 +22,7 @@ public partial class LossHistoryView : UserControl
 
     private const double PadL = 52;
     private const double PadR = 16;
-    private const double PadT = 22;
+    private const double PadT = 40;
     private const double PadB = 26;
     private double _plotW;
     private double _plotH;
@@ -168,6 +168,145 @@ public partial class LossHistoryView : UserControl
         KpiHistorySub.Text = $"{d.SessionCount} run(s) • {d.TotalTestEvals} test eval(s)";
 
         DrawBigChart();
+        RenderRunsList();
+    }
+
+    private void RenderRunsList()
+    {
+        if (RunsListPanel == null || RunsListCountText == null) return;
+        RunsListPanel.Children.Clear();
+
+        var runs = _currentSeries.SessionBoundaries;
+        RunsListCountText.Text = runs.Count == 1 ? "1 model" : $"{runs.Count} models";
+
+        if (runs.Count == 0)
+        {
+            RunsListPanel.Children.Add(new TextBlock
+            {
+                Text = "No saved model runs yet.",
+                FontSize = 11,
+                Foreground = ResBrush("TextSecondary", Color.FromRgb(139, 148, 158)),
+                Margin = new Thickness(4, 4, 0, 4)
+            });
+            return;
+        }
+
+        var textPrimary = ResBrush("TextPrimary", Color.FromRgb(230, 237, 243));
+        var textSecondary = ResBrush("TextSecondary", Color.FromRgb(139, 148, 158));
+        var localBrush = ResBrush("SignalLocal", Color.FromRgb(63, 185, 80));
+        var tintLocal = ResBrush("TintLocalBg", Color.FromRgb(22, 54, 32));
+        var trainBrush = ResBrush("SignalGitHub", Color.FromRgb(188, 140, 255));
+        var testBrush = ResBrush("SignalCursor", Color.FromRgb(57, 208, 216));
+        var cardElev = ResBrush("SurfaceCardElevated", Color.FromRgb(28, 33, 40));
+        var hairline = ResBrush("BorderHairline", Color.FromRgb(48, 54, 61));
+
+        // Show newest trained model/run at top
+        for (int i = runs.Count - 1; i >= 0; i--)
+        {
+            var b = runs[i];
+            var rowGrid = new Grid { Margin = new Thickness(4, 3, 4, 3) };
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.4, GridUnitType.Star) });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.75, GridUnitType.Star) });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.85, GridUnitType.Star) });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.5, GridUnitType.Star) });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.7, GridUnitType.Star) });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.55, GridUnitType.Star) });
+
+            var nameTb = new TextBlock
+            {
+                Text = b.Label,
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = textPrimary,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            Grid.SetColumn(nameTb, 0);
+            rowGrid.Children.Add(nameTb);
+
+            var statusPill = new Border
+            {
+                Background = b.Promoted ? tintLocal : cardElev,
+                BorderBrush = b.Promoted ? localBrush : hairline,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(6, 1, 6, 1),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = b.Promoted ? "Promoted" : "Run",
+                    FontSize = 10,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = b.Promoted ? localBrush : textSecondary
+                }
+            };
+            Grid.SetColumn(statusPill, 1);
+            rowGrid.Children.Add(statusPill);
+
+            var timeTb = new TextBlock
+            {
+                Text = b.DurationText,
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 11,
+                Foreground = b.ElapsedSec > 0 ? textPrimary : textSecondary,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(timeTb, 2);
+            rowGrid.Children.Add(timeTb);
+
+            string trainText = b.TrainSteps > 0 && b.StartTrainLoss.HasValue && b.EndTrainLoss.HasValue
+                ? $"{b.StartTrainLoss.Value:F3} → {b.EndTrainLoss.Value:F3} ({b.TrainSteps}st)"
+                : "—";
+            var trainTb = new TextBlock
+            {
+                Text = trainText,
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 11,
+                Foreground = b.TrainSteps > 0 ? trainBrush : textSecondary,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            Grid.SetColumn(trainTb, 3);
+            rowGrid.Children.Add(trainTb);
+
+            string testText = b.TestEvals > 0 && b.StartTestLoss.HasValue && b.EndTestLoss.HasValue && b.BestTestLoss.HasValue
+                ? $"{b.StartTestLoss.Value:F3} → {b.EndTestLoss.Value:F3} (best {b.BestTestLoss.Value:F3})"
+                : "—";
+            var testTb = new TextBlock
+            {
+                Text = testText,
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 11,
+                Foreground = b.TestEvals > 0 ? testBrush : textSecondary,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            Grid.SetColumn(testTb, 4);
+            rowGrid.Children.Add(testTb);
+
+            var aaTb = new TextBlock
+            {
+                Text = b.AaScore.HasValue ? $"{b.AaScore.Value:0.0}" : "—",
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 11,
+                Foreground = b.AaScore.HasValue ? localBrush : textSecondary,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(aaTb, 5);
+            rowGrid.Children.Add(aaTb);
+
+            var rowBorder = new Border
+            {
+                BorderBrush = AlphaBrush(hairline, 110),
+                BorderThickness = new Thickness(0, 0, 0, i > 0 ? 1 : 0),
+                Padding = new Thickness(0, 2, 0, 2),
+                Child = rowGrid
+            };
+            RunsListPanel.Children.Add(rowBorder);
+        }
     }
 
     private void DrawBigChart()
@@ -335,9 +474,10 @@ public partial class LossHistoryView : UserControl
             }
         }
 
-        // 2. Session/version dividers + AA Intelligence score badges
+        // 2. Session/version dividers + training time & AA badges (with anti-overlap staggering)
         var boundBrush = AlphaBrush(labelBrush, 95);
         var promoBrush = AlphaBrush(localBrush, 160);
+        double[] rowRightEdge = { -1, -1, -1 };
         foreach (var b in _currentSeries.SessionBoundaries)
         {
             double x = MapX(b.GlobalIndex);
@@ -355,9 +495,21 @@ public partial class LossHistoryView : UserControl
                 });
             }
 
-            string badgeText = b.AaScore.HasValue
-                ? $"{b.Label} • AA {b.AaScore.Value:0.#}"
-                : b.Label;
+            var badgeParts = new List<string> { b.Label };
+            if (b.ElapsedSec > 0) badgeParts.Add(b.DurationText);
+            if (b.AaScore.HasValue) badgeParts.Add($"AA {b.AaScore.Value:0.#}");
+            string badgeText = string.Join(" • ", badgeParts);
+
+            string trainTip = b.TrainSteps > 0 && b.StartTrainLoss.HasValue && b.EndTrainLoss.HasValue
+                ? $"{b.StartTrainLoss.Value:F4} → {b.EndTrainLoss.Value:F4} ({b.TrainSteps} steps)"
+                : "No train steps";
+            string testTip = b.TestEvals > 0 && b.StartTestLoss.HasValue && b.EndTestLoss.HasValue && b.BestTestLoss.HasValue
+                ? $"{b.StartTestLoss.Value:F4} → {b.EndTestLoss.Value:F4} (best {b.BestTestLoss.Value:F4}, {b.TestEvals} evals)"
+                : "No test evals";
+            string statusTip = b.Promoted ? "Promoted" : "Not promoted";
+            string aaTip = b.AaScore.HasValue ? $"\nAA Score: {b.AaScore.Value:0.0}" : "";
+            string fullTip = $"{b.Label} ({statusTip})\nTrain Time: {b.DurationText}\nTrain Loss: {trainTip}\nTesting Loss: {testTip}{aaTip}";
+
             var tagBorder = new Border
             {
                 Background = b.Promoted ? tintLocal : cardElev,
@@ -365,6 +517,7 @@ public partial class LossHistoryView : UserControl
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(4),
                 Padding = new Thickness(5, 1, 5, 1),
+                ToolTip = fullTip,
                 Child = new TextBlock
                 {
                     Text = badgeText,
@@ -373,8 +526,24 @@ public partial class LossHistoryView : UserControl
                     Foreground = b.Promoted ? localBrush : labelBrush
                 }
             };
-            Canvas.SetLeft(tagBorder, Math.Clamp(x + 4, PadL + 2, Math.Max(PadL + 2, PadL + _plotW - 140)));
-            Canvas.SetTop(tagBorder, 2);
+            double estW = Math.Max(78, badgeText.Length * 6.3 + 12);
+            double left = Math.Clamp(x + 4, PadL + 2, Math.Max(PadL + 2, PadL + _plotW - estW));
+            int chosenRow = 0;
+            for (int r = 0; r < rowRightEdge.Length; r++)
+            {
+                if (left >= rowRightEdge[r] + 4)
+                {
+                    chosenRow = r;
+                    break;
+                }
+                if (r == rowRightEdge.Length - 1)
+                {
+                    chosenRow = Array.IndexOf(rowRightEdge, rowRightEdge.Min());
+                }
+            }
+            rowRightEdge[chosenRow] = left + estW;
+            Canvas.SetLeft(tagBorder, left);
+            Canvas.SetTop(tagBorder, 2 + chosenRow * 18);
             BigLossCanvas.Children.Add(tagBorder);
         }
 
