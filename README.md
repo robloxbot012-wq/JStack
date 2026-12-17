@@ -4,10 +4,11 @@ Unified agent stack for **Cursor** and **Antigravity** — combining skills, rul
 
 ## Included Components
 
-- **Skills (64 total)** (`skills/`):
+- **Skills (65 total)** (`skills/`):
   - All 60 P-Stack skills (`poteto-mode`, `arena`, `architect`, `swarm`, `interrogate`, `unslop`, `bro`, all `principle-*` leaves, and playbooks) with graph-first `worker.md` integration.
   - `local-aide`: local `qwen4` MCP reference manual (`local_analyze`, `local_execute`, `local_agent`) and `/swarm` Stage 1-2 routing.
   - `apple-design`: Apple Human Interface Guidelines review and design skill (all 13 files).
+  - `plan`: `/plan` accepts a plan only when the user provides a `/bro` plain copy and a full technical copy. `skills/plan/scripts/require_two_copies.py` rejects a plan that is missing either.
   - `grill-me`: interactive one-question-at-a-time design interview with mandatory `/bro` + Technical dual output.
   - `newproject`: dual-host `/poteto-mode` -> `/grill-me` -> (`/arena` || `/plan`) workflow.
 - **Agents (3)** (`agents/`): `poteto-agent`, `comment-sicko`, `local-worker`.
@@ -25,7 +26,7 @@ Unified agent stack for **Cursor** and **Antigravity** — combining skills, rul
 python scripts/install-cursor.py --verify
 ```
 
-This links `~/.cursor/plugins/local/jstack` to this repo, switches `~/.cursor/skills/` over to JStack junctions (removing old loose copies), syncs `rules/*.mdc` and `agents/*.md`, and preserves your existing `~/.cursor/hooks.json` and `~/.cursor/mcp.json`.
+This links `~/.cursor/plugins/local/jstack` to this repo and switches the skills folder Cursor actually loads over to JStack (removing old loose copies). Desktop Cursor uses `~/.cursor/skills/`. A Cursor cloud / Grok image that already has `~/.cursor/skills-cursor` and has no `~/.cursor/skills` or `hooks.json` uses `~/.cursor/skills-cursor` instead. It syncs `rules/*.mdc` and `agents/*.md`. When `hooks.json` and `mcp.json` exist, it leaves them in place and checks they are JSON objects.
 
 ## Setup & Verification
 

@@ -1,12 +1,17 @@
 ---
-description: Local qwen4 token-saver (local_analyze, local_execute, local_agent). /local-aide opts out.
+description: Local qwen4 token-saver. /local-aide opts out. On Cursor cloud / Grok, the local MCP tools are not connected.
 alwaysApply: true
 ---
 
 # Local-Aide & Token Hygiene
 
 Opt-out: `/local-aide`. Lockout: LoRA training or 00:30-06:00 Asia/Shanghai.
-Tools: `local_analyze` (`read_smart`, `skeleton`, `repomap`, `search`, `diff`, `compact`, `investigate`, `code_review`), `local_execute` (`run_triage`, `write_file` >150L, `edit_file`, `apply_patch`, `test_fix_loop`, `git`), `local_agent` (`start`/`status`/`wait`/`swarm`).
-Rules:
+
+When `local_analyze`, `local_execute`, and `local_agent` are connected tools:
+- Tools: `local_analyze` (`read_smart`, `skeleton`, `repomap`, `search`, `diff`, `compact`, `investigate`, `code_review`), `local_execute` (`run_triage`, `write_file` >150L, `edit_file`, `apply_patch`, `test_fix_loop`, `git`), `local_agent` (`start`/`status`/`wait`/`swarm`).
 - Tiering: local `qwen4` -> mid-tier -> frontier; first 4 `/orchestrate` workers MUST be local `qwen4`.
-- Batch independent tool calls in parallel; suggest `/compact` around 35-40 turns.
+
+When they are not connected (this Cursor cloud / Grok VM): skip the local slots. Use Read, Grep, Glob, Shell, Write, and StrReplace. Use Graphify MCP for graph lookups. Use Task `generalPurpose` for parallel code work. Text chores stay in the parent model. Do not call `192.168.137.1`, `C:\Users\Jaydon\...`, or `graphify-auto-update.ps1`.
+
+During lockout, or when the aide is unreachable, route to cloud. Do not force local execution.
+Batch independent tool calls in parallel; suggest `/compact` around 35-40 turns.

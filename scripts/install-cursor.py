@@ -39,6 +39,31 @@ def _link_dir(src: Path, dst: Path) -> str:
     return "symlink"
 
 
+def cursor_skills_dir(croot: Path) -> Path:
+    """Folder this Cursor loads.
+
+    Desktop Cursor loads user skills from ~/.cursor/skills.
+    Cursor cloud / Grok loads ~/.cursor/skills-cursor and does not create
+    ~/.cursor/skills or hooks.json. Write there only for that layout.
+    JSTACK_CURSOR_SKILLS_DIR overrides the choice.
+    """
+    override = os.environ.get("JSTACK_CURSOR_SKILLS_DIR")
+    if override:
+        return Path(override).expanduser()
+    builtin = croot / "skills-cursor"
+    user = croot / "skills"
+    cloud_layout = builtin.is_dir() and not user.exists() and not (croot / "hooks.json").exists()
+    if cloud_layout:
+        return builtin
+    return user
+
+
+def _optional_json_object(path: Path) -> bool | None:
+    if not path.exists():
+        return None
+    return isinstance(json.loads(path.read_text(encoding="utf-8")), dict)
+
+
 def install_cursor(home_dir: Path | None = None) -> dict:
     home = home_dir or Path.home()
     croot = home / ".cursor"
@@ -48,10 +73,11 @@ def install_cursor(home_dir: Path | None = None) -> dict:
     local_plugin = croot / "plugins" / "local" / "jstack"
     plugin_mode = _link_dir(JSTACK_ROOT, local_plugin)
 
-    # 2. Switch ~/.cursor/skills/ cleanly over to JStack (remove loose legacy dirs, link all JStack skills)
+    # 2. Switch the loaded skills folder over to JStack.
+    # Desktop: ~/.cursor/skills. Cursor cloud / Grok: ~/.cursor/skills-cursor.
     # Preserve skills managed by bundled engines (e.g. auto-graphify installed by `graphify auto install`).
     preserved_external = {"auto-graphify"}
-    cskills = croot / "skills"
+    cskills = cursor_skills_dir(croot)
     cskills.mkdir(parents=True, exist_ok=True)
     jstack_skills = sorted(
         d for d in (JSTACK_ROOT / "skills").iterdir() if d.is_dir() and (d / "SKILL.md").is_file()
@@ -89,6 +115,7 @@ def install_cursor(home_dir: Path | None = None) -> dict:
         "jstack_root": str(JSTACK_ROOT),
         "cursor_local_plugin": str(local_plugin),
         "plugin_link_mode": plugin_mode,
+        "skills_dir": str(cskills),
         "skills_linked": linked_skills,
         "removed_loose_skills": removed_loose,
         "rules_synced": synced_rules,
@@ -99,26 +126,32 @@ def install_cursor(home_dir: Path | None = None) -> dict:
 def verify_cursor(home_dir: Path | None = None) -> dict:
     home = home_dir or Path.home()
     croot = home / ".cursor"
+    cskills = cursor_skills_dir(croot)
     expected_skills = sorted(
         d.name for d in (JSTACK_ROOT / "skills").iterdir() if d.is_dir() and (d / "SKILL.md").is_file()
     )
     actual_skills = sorted(
-        d.name for d in (croot / "skills").iterdir() if d.is_dir() and (d / "SKILL.md").is_file()
+        d.name for d in cskills.iterdir() if d.is_dir() and (d / "SKILL.md").is_file()
     )
     missing = sorted(set(expected_skills) - set(actual_skills))
     plugin_manifest = croot / "plugins" / "local" / "jstack" / ".cursor-plugin" / "plugin.json"
-    hooks_ok = isinstance(json.loads((croot / "hooks.json").read_text(encoding="utf-8")), dict)
-    mcp_ok = isinstance(json.loads((croot / "mcp.json").read_text(encoding="utf-8")), dict)
+    # Cloud Grok has no hooks runtime. Absent files are fine. A file that exists must be a JSON object.
+    hooks_state = _optional_json_object(croot / "hooks.json")
+    mcp_state = _optional_json_object(croot / "mcp.json")
 
     assert not missing, f"Missing Cursor skills: {missing}"
     assert plugin_manifest.is_file(), f"Missing plugin manifest: {plugin_manifest}"
-    assert hooks_ok and mcp_ok
+    assert hooks_state is not False, "hooks.json is not a JSON object"
+    assert mcp_state is not False, "mcp.json is not a JSON object"
     return {
         "verified": True,
+        "skills_dir": str(cskills),
         "skills_count": len(actual_skills),
         "plugin_manifest_ok": True,
-        "hooks_json_ok": hooks_ok,
-        "mcp_json_ok": mcp_ok,
+        "hooks_json_ok": hooks_state is not False,
+        "hooks_json_present": hooks_state is not None,
+        "mcp_json_ok": mcp_state is not False,
+        "mcp_json_present": mcp_state is not None,
         "rules": sorted(f.name for f in (croot / "rules").glob("*.mdc")),
         "agents": sorted(f.name for f in (croot / "agents").glob("*.md")),
     }

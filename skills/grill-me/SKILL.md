@@ -17,16 +17,16 @@ Interview the user relentlessly about every aspect of a plan, feature, or design
    - Architecture, tech stack, and external dependencies
    - UX / CLI / API surface and edge cases
    - Verification bar, performance, security, and deployment constraints
-3. **Ask ONE question at a time** using `ask_question` (or plain text only for trivial yes/no checks).
+3. **Ask ONE question at a time** using `AskQuestion`. This environment has no `ask_question` tool. Put the question in `prompt` and each choice in `options[].label`. A yes/no check is two options. Use a chat question only when the decision is not a choice list.
 4. **Always recommend an answer:** Put your recommended choice first, prefixed with `(Recommended)`. Push back candidly on unnecessary complexity and name real tradeoffs.
 5. **Mandatory Dual Output (`/bro` + Full Technical) on EVERY question and choice:**
-   - Inside `question`:
+   - Inside the AskQuestion `prompt`:
      ```text
      Plain (/bro): <everyday human language, zero technical jargon>
 
      Technical: <exact architecture, data, or stack question>
      ```
-   - Inside every `option`:
+   - Inside every option `label`:
      ```text
      (Recommended) Plain (/bro): <jargon-free explanation> — Technical: <exact technical terms>
      Plain (/bro): <jargon-free explanation> — Technical: <exact technical terms>
