@@ -4,10 +4,11 @@ Unified agent stack for **Cursor** and **Antigravity** — combining skills, rul
 
 ## Included Components
 
-- **Skills (63 total)** (`skills/`):
+- **Skills (64 total)** (`skills/`):
   - All 60 P-Stack skills (`poteto-mode`, `arena`, `architect`, `swarm`, `interrogate`, `unslop`, `bro`, all `principle-*` leaves, and playbooks) with graph-first `worker.md` integration.
   - `local-aide`: local `qwen4` MCP reference manual (`local_analyze`, `local_execute`, `local_agent`) and `/swarm` Stage 1-2 routing.
   - `apple-design`: Apple Human Interface Guidelines review and design skill (all 13 files).
+  - `grill-me`: interactive one-question-at-a-time design interview with mandatory `/bro` + Technical dual output.
   - `newproject`: dual-host `/poteto-mode` -> `/grill-me` -> (`/arena` || `/plan`) workflow.
 - **Agents (3)** (`agents/`): `poteto-agent`, `comment-sicko`, `local-worker`.
 - **Always-On Cursor Rules (2)** (`rules/`): `local-aide.mdc`, `dual-output-bro.mdc` *(auto-graphify rules, skill, and hooks are managed directly by `graphify/auto/installer.py`)*.
