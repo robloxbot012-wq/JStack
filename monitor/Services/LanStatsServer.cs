@@ -868,64 +868,135 @@ public sealed class LanStatsServer : IDisposable
         }
     }
 
+    private int _ollamaRecoveryInFlight = 0;
+    private int _prewarmInFlight = 0;
+    private int _ollamaOfflineStreak = 0;
+    private DateTime _lastRecoveryAttemptUtc = DateTime.MinValue;
+    private DateTime _lastPrewarmAttemptUtc = DateTime.MinValue;
+    private readonly HttpClient _prewarmHttp = new() { Timeout = TimeSpan.FromSeconds(90) };
+
+    private bool IsTrainingOrQuietLocked()
+    {
+        if (TelemetryStore.IsQuietHours()) return true;
+        try
+        {
+            var ts = ReadTrainingStatus();
+            var st = (ts.State ?? "idle").Trim().ToLowerInvariant();
+            if (ts.ContinuousEnabled || st == "running" || st == "evaluating") return true;
+        }
+        catch { }
+        return false;
+    }
+
+    private async Task PrewarmQwen4Async()
+    {
+        if (IsTrainingOrQuietLocked()) return;
+        if ((DateTime.UtcNow - _lastPrewarmAttemptUtc).TotalSeconds < 90) return;
+        if (Interlocked.CompareExchange(ref _prewarmInFlight, 1, 0) != 0) return;
+        _lastPrewarmAttemptUtc = DateTime.UtcNow;
+        try
+        {
+            const string bodyJson = "{\"model\":\"qwen4-35b-a3b:iq4xs\",\"prompt\":\"\",\"keep_alive\":\"60m\"}";
+            using var content = new StringContent(bodyJson, Encoding.UTF8, "application/json");
+            using var resp = await _prewarmHttp.PostAsync("http://127.0.0.1:11434/api/generate", content);
+        }
+        catch { }
+        finally
+        {
+            Interlocked.Exchange(ref _prewarmInFlight, 0);
+        }
+    }
+
     private async Task RecoverOllamaAfterStopAsync()
     {
+        if (IsTrainingOrQuietLocked()) return;
+        if (Interlocked.CompareExchange(ref _ollamaRecoveryInFlight, 1, 0) != 0) return;
+        _lastRecoveryAttemptUtc = DateTime.UtcNow;
         try
         {
-            using var resp = await _http.GetAsync("http://127.0.0.1:11434/api/tags");
-            if (resp.IsSuccessStatusCode) return;
-        }
-        catch { }
+            bool alreadyUp = false;
+            try
+            {
+                using var resp = await _http.GetAsync("http://127.0.0.1:11434/api/tags");
+                alreadyUp = resp.IsSuccessStatusCode;
+            }
+            catch { }
 
-        try
-        {
-            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            var ollamaCliExe = Path.Combine(localAppData, "Programs", "Ollama", "ollama.exe");
-            var ollamaAppExe = Path.Combine(localAppData, "Programs", "Ollama", "ollama app.exe");
-            if (File.Exists(ollamaCliExe))
+            if (!alreadyUp)
             {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = ollamaCliExe,
-                    Arguments = "serve",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    WindowStyle = ProcessWindowStyle.Hidden
-                })?.Dispose();
-            }
-            else if (File.Exists(ollamaAppExe))
-            {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = ollamaAppExe,
-                    WorkingDirectory = Path.GetDirectoryName(ollamaAppExe) ?? "",
-                    UseShellExecute = true
-                })?.Dispose();
-            }
-            else
-            {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = "ollama",
-                    Arguments = "serve",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    WindowStyle = ProcessWindowStyle.Hidden
-                })?.Dispose();
-            }
+                var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                var ollamaCliExe = Path.Combine(localAppData, "Programs", "Ollama", "ollama.exe");
+                var ollamaAppExe = Path.Combine(localAppData, "Programs", "Ollama", "ollama app.exe");
 
-            for (int i = 0; i < 8; i++)
-            {
-                await Task.Delay(1000);
+                static ProcessStartInfo MakeServePsi(string fileName)
+                {
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = fileName,
+                        Arguments = "serve",
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        WindowStyle = ProcessWindowStyle.Hidden
+                    };
+                    psi.Environment["OLLAMA_HOST"] = "0.0.0.0:11434";
+                    return psi;
+                }
+
                 try
                 {
-                    using var verifyResp = await _http.GetAsync("http://127.0.0.1:11434/api/tags");
-                    if (verifyResp.IsSuccessStatusCode) break;
+                    if (File.Exists(ollamaCliExe))
+                        Process.Start(MakeServePsi(ollamaCliExe))?.Dispose();
+                    else
+                        Process.Start(MakeServePsi("ollama"))?.Dispose();
                 }
                 catch { }
+
+                for (int i = 0; i < 10; i++)
+                {
+                    await Task.Delay(1000);
+                    try
+                    {
+                        using var verifyResp = await _http.GetAsync("http://127.0.0.1:11434/api/tags");
+                        if (verifyResp.IsSuccessStatusCode) { alreadyUp = true; break; }
+                    }
+                    catch { }
+                }
+
+                if (!alreadyUp && File.Exists(ollamaAppExe))
+                {
+                    try
+                    {
+                        Process.Start(new ProcessStartInfo
+                        {
+                            FileName = ollamaAppExe,
+                            WorkingDirectory = Path.GetDirectoryName(ollamaAppExe) ?? "",
+                            UseShellExecute = true
+                        })?.Dispose();
+                        for (int i = 0; i < 8; i++)
+                        {
+                            await Task.Delay(1000);
+                            try
+                            {
+                                using var verifyResp = await _http.GetAsync("http://127.0.0.1:11434/api/tags");
+                                if (verifyResp.IsSuccessStatusCode) { alreadyUp = true; break; }
+                            }
+                            catch { }
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            if (alreadyUp && !IsTrainingOrQuietLocked())
+            {
+                _ = Task.Run(PrewarmQwen4Async);
             }
         }
         catch { }
+        finally
+        {
+            Interlocked.Exchange(ref _ollamaRecoveryInFlight, 0);
+        }
     }
 
     private GpuInfo _lastValidGpu = new();
@@ -939,6 +1010,32 @@ public sealed class LanStatsServer : IDisposable
             {
                 await RefreshHardwareOnceAsync();
                 _store.SampleTick(_latestGpu);
+
+                if (!IsTrainingOrQuietLocked())
+                {
+                    if (!_ollamaOnline)
+                    {
+                        _ollamaOfflineStreak++;
+                        if (_ollamaOfflineStreak >= 10 && (DateTime.UtcNow - _lastRecoveryAttemptUtc).TotalSeconds >= 30)
+                        {
+                            _ollamaOfflineStreak = 0;
+                            _ = Task.Run(RecoverOllamaAfterStopAsync);
+                        }
+                    }
+                    else
+                    {
+                        _ollamaOfflineStreak = 0;
+                        if (_latestModels.Count == 0 && _latestGpu.Available && _latestGpu.VramTotalMb >= 20000 &&
+                            (DateTime.UtcNow - _lastPrewarmAttemptUtc).TotalSeconds >= 90)
+                        {
+                            _ = Task.Run(PrewarmQwen4Async);
+                        }
+                    }
+                }
+                else
+                {
+                    _ollamaOfflineStreak = 0;
+                }
             }
             catch { }
             try { await Task.Delay(1000, ct); } catch { break; }
@@ -1179,6 +1276,7 @@ public sealed class LanStatsServer : IDisposable
         _cts.Cancel();
         try { _listener?.Stop(); } catch { }
         _http.Dispose();
+        _prewarmHttp.Dispose();
         _cts.Dispose();
     }
 }

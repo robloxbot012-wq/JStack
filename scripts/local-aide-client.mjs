@@ -1032,6 +1032,13 @@ export async function runLocalAide(input = {}) {
   const endpoint = await resolveOllamaEndpoint();
   if (!endpoint) {
     recordLocalFailure("ServerPC Ollama unreachable", { immediateOpen: false });
+    if (modeTag === "triage") {
+      const directOut = compactTextDeterministic(rawCmdOut, 2400);
+      return {
+        isError: false,
+        text: `[triage-direct: ServerPC Ollama unreachable; returning compacted output, exit=${rawCmdCode}]\n${directOut}`,
+      };
+    }
     return {
       isError: true,
       text: "local-aide: ServerPC Ollama unreachable (checked localhost, LAN, and LOCAL_AIDE_URL). Proceed directly on the cloud model.",
