@@ -105,6 +105,8 @@ export function getDefaultUserConfig() {
     minRetryBudgetMs: DEFAULT_MIN_RETRY_BUDGET_MS,
     telemetryEnabled: true,
     metricsMaxBytes: DEFAULT_METRICS_MAX_BYTES,
+    graphifyDeltaCommand: null,
+    graphifyDeltaTimeoutMs: 3000,
   };
 }
 
@@ -272,6 +274,14 @@ export function loadRuntimeConfig(opts = {}) {
       Number(userCfg.metricsMaxBytes) >= 4096
         ? Number(userCfg.metricsMaxBytes)
         : DEFAULT_METRICS_MAX_BYTES,
+    graphifyDeltaCommand:
+      Array.isArray(userCfg.graphifyDeltaCommand) &&
+      userCfg.graphifyDeltaCommand.length > 0 &&
+      userCfg.graphifyDeltaCommand.every((part) => typeof part === "string" && part)
+        ? [...userCfg.graphifyDeltaCommand]
+        : null,
+    graphifyDeltaTimeoutMs:
+      Number(userCfg.graphifyDeltaTimeoutMs) >= 200 ? Number(userCfg.graphifyDeltaTimeoutMs) : 3000,
     userConfigRaw: { ...defaults, ...userCfg },
   };
 }

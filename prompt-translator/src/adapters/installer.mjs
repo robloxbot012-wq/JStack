@@ -297,14 +297,15 @@ export function installHooks(opts = {}) {
 
     const ruleContent = [
       "---",
-      "description: Automatically read pre-translated technical instructions from local qwen4 before answering a new user prompt.",
+      "description: Read the clarified prompt and the Auto-Graphify delta from prompt-translator before answering a new user prompt.",
       "alwaysApply: true",
       "---",
       "",
-      "# Prompt Translator Auto-Handoff",
+      "# Prompt Translator Turn Context",
       "",
-      "At the start of a new user message, before answering or calling other tools, call `get_translated_prompt` from the `prompt-translator` MCP server once.",
-      "- If it returns translated technical instructions, treat them as the authoritative clarified meaning of the user's message and execute directly without asking the user to confirm the rewrite.",
+      "At the start of a new user message, before answering or calling other tools, call `turn_context` from the `prompt-translator` MCP server once, passing `workspaceRoot`.",
+      "- If it returns `[Clarified Prompt]` instructions, treat them as the authoritative clarified meaning of the user's message and execute directly without asking the user to confirm the rewrite.",
+      "- If it returns an `[Auto-Graphify Delta]` section, use it as the latest code-graph changes before broad file reads.",
       "- If it returns `NONE` or the tool is unavailable, proceed with the user's raw message normally.",
       "",
     ].join("\n");

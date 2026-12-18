@@ -18,7 +18,7 @@ export const TELEMETRY_ALLOWED_FIELDS = Object.freeze([
   "mode",
 ]);
 
-const VALID_EDITORS = new Set(["antigravity", "cursor", "cli"]);
+const VALID_EDITORS = new Set(["antigravity", "cursor", "claude", "codex", "cli"]);
 const VALID_OUTCOMES = new Set(["auto_apply", "pause_preview", "pass_through", "fallback", "error"]);
 const VALID_ENDPOINT_MODES = new Set(["local", "lan", "remote"]);
 const VALID_CIRCUIT_STATES = new Set(["closed", "open", "half_open"]);

@@ -1,5 +1,5 @@
 import { matchPendingApproval, normalizeExact } from "./similarity.mjs";
-import { sha256Tag } from "./types.mjs";
+import { CONTEXT_INJECTING_EDITORS, sha256Tag } from "./types.mjs";
 
 /**
  * Evaluate the deterministic 6-tier priority gating state machine.
@@ -81,7 +81,7 @@ export function evaluateGate(request, parsed, pendingCandidates, config) {
     }
   }
 
-  if (request.editor === "antigravity") {
+  if (CONTEXT_INJECTING_EDITORS.has(request.editor)) {
     const turn2Record = pendingCandidates.find(
       (rec) => rec.kind === "antigravity_fallback_awaiting_approval"
     );

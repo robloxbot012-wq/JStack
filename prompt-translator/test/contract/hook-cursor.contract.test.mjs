@@ -214,7 +214,7 @@ describe("hook-cursor subprocess contract (cmd.exe /c)", () => {
           jsonrpc: "2.0",
           id: 2,
           method: "tools/call",
-          params: { name: "get_translated_prompt", arguments: { conversationId: "cur-auto" } },
+          params: { name: "turn_context", arguments: { conversationId: "cur-auto" } },
         })}\n`
       );
       child.stdin.end(
@@ -222,7 +222,7 @@ describe("hook-cursor subprocess contract (cmd.exe /c)", () => {
           jsonrpc: "2.0",
           id: 3,
           method: "tools/call",
-          params: { name: "get_translated_prompt", arguments: { conversationId: "cur-auto" } },
+          params: { name: "turn_context", arguments: { conversationId: "cur-auto" } },
         })}\n`
       );
     });

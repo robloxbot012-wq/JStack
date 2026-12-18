@@ -11,6 +11,7 @@ import { renderAutoApplyPreview, renderCursorFallbackMessage, renderPausePreview
 import { normalizeExact } from "./similarity.mjs";
 import { buildTelemetryEvent } from "./telemetry.mjs";
 import {
+  CONTEXT_INJECTING_EDITORS,
   DEFAULT_MIN_RETRY_BUDGET_MS,
   DEFAULT_OLLAMA_TIMEOUT_MS,
   SCHEMA_VERSION,
@@ -237,7 +238,7 @@ export async function runTurn(request, ports) {
   const buildFallbackAction = async (unavailableCode, unavailableReason) => {
     const workspaceSummary = formatWorkspaceContextSummary(workspaceContext);
 
-    if (request.editor === "antigravity") {
+    if (CONTEXT_INJECTING_EDITORS.has(request.editor)) {
       const fb = buildAntigravityFallback({
         rawPrompt: request.rawPrompt,
         unavailableReason,
@@ -251,7 +252,7 @@ export async function runTurn(request, ports) {
             schemaVersion: SCHEMA_VERSION,
             id: ports.makeRecordId(nowMs),
             kind: "antigravity_fallback_awaiting_approval",
-            editor: "antigravity",
+            editor: request.editor,
             convKey: keys.convKey,
             wsKey: null,
             createdAtMs: nowMs,
@@ -568,7 +569,7 @@ export async function runTurn(request, ports) {
     ? { ok: false, method: "dry_run", error: "dry run skipped clipboard" }
     : await ports.copyClipboard(translation.rewrittenPrompt);
 
-  if (!config.dryRun && (request.editor === "antigravity" || request.editor === "cursor")) {
+  if (!config.dryRun && request.editor !== "cli") {
     const keys = ports.scopeKeys(request);
     ports.savePending({
       schemaVersion: SCHEMA_VERSION,

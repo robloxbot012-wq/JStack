@@ -1,14 +1,10 @@
 import { runTurn } from "../core/orchestrator.mjs";
 import { redactSecrets } from "../core/redactor.mjs";
-import { createCircuitStore } from "../adapters/circuit-store.mjs";
-import { copyToClipboard } from "../adapters/clipboard-win.mjs";
 import { appendErrorLog, loadRuntimeConfig } from "../adapters/config.mjs";
 import { encodeAntigravityOutput, parseAntigravityInput } from "../adapters/editor-antigravity.mjs";
-import { checkLockout } from "../adapters/lockout.mjs";
-import { callOllamaChat } from "../adapters/ollama-client.mjs";
+import { createLiveTurnPorts } from "../adapters/hook-ports.mjs";
 import { computeScopeKeys, createPendingStore } from "../adapters/state-store.mjs";
 import { appendTelemetryEvent } from "../adapters/telemetry-store.mjs";
-import { collectWorkspaceContext } from "../adapters/workspace-context.mjs";
 import { sha256Tag } from "../core/types.mjs";
 import { normalizeExact } from "../core/similarity.mjs";
 
@@ -39,40 +35,7 @@ process.stdin.on("end", async () => {
       process.exit(0);
     }
 
-    const circuitStore = config.circuitBreakerEnabled
-      ? createCircuitStore(config.homeDir, {
-          failureThreshold: config.cbFailureThreshold,
-          cooldownMs: config.cbCooldownMs,
-          probeLeaseMs: config.cbProbeLeaseMs,
-        })
-      : null;
-
-    const action = await runTurn(request, {
-      nowMs: () => Date.now(),
-      getConfig: () => config,
-      loadPending: (req, nowMs) => store.loadPending(req, nowMs),
-      savePending: (rec) => store.savePending(rec),
-      consumePending: (rec) => store.consumePending(rec),
-      collectContext: (req, parsed) =>
-        collectWorkspaceContext(req, parsed, {
-          budgetMs: config.contextBudgetMs,
-          maxChars: config.contextMaxChars,
-        }),
-      checkLockout: () => checkLockout(config),
-      callOllama: (body, callOpts) =>
-        callOllamaChat(config, body, { ...callOpts, circuitStore }),
-      recordMetric: (ev) => {
-        if (config.telemetryEnabled) {
-          appendTelemetryEvent(config.homeDir, ev, { maxBytes: config.metricsMaxBytes });
-        }
-      },
-      copyClipboard: (text) =>
-        config.clipboardEnabled
-          ? copyToClipboard(text)
-          : Promise.resolve({ ok: false, method: "disabled", error: "clipboard disabled" }),
-      makeRecordId: (nowMs) => store.makeRecordId(nowMs),
-      scopeKeys: (req) => computeScopeKeys(req),
-    });
+    const action = await runTurn(request, createLiveTurnPorts(config, store));
 
     // Log non-crash local AI failures
     if (action.kind === "fallback_active_model") {

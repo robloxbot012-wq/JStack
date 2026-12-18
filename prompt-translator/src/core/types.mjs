@@ -58,8 +58,15 @@ export function normalizeInvocationNum(raw) {
 }
 
 /**
- * @typedef {"antigravity" | "cursor" | "cli"} EditorKind
+ * @typedef {"antigravity" | "cursor" | "claude" | "codex" | "cli"} EditorKind
  */
+
+/**
+ * Editors whose turn hook injects text straight into the model context (Antigravity
+ * PreInvocation, Claude Code / Codex UserPromptSubmit additionalContext). They share the
+ * fallback-then-approve flow. Cursor cannot inject, so it hands off through MCP instead.
+ */
+export const CONTEXT_INJECTING_EDITORS = Object.freeze(new Set(["antigravity", "claude", "codex"]));
 
 /**
  * @typedef {Object} HookRequest
@@ -102,7 +109,7 @@ export function normalizeInvocationNum(raw) {
  * @property {1} schemaVersion
  * @property {string} id
  * @property {PendingKind} kind
- * @property {"antigravity" | "cursor"} editor
+ * @property {Exclude<EditorKind, "cli">} editor
  * @property {string | null} convKey
  * @property {string | null} wsKey
  * @property {number} createdAtMs
