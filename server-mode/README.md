@@ -1,55 +1,64 @@
-# local-aide-server
+# local-aide-server (`JStack/server-mode`)
 
-**Windows Server Mode Toolkit: Turn any Windows 10/11 PC into a lean, always-on AI & home server.**
+**Zero-dependency Windows 10/11 Server Mode Toolkit: maximize local AI inference throughput (`tok/s`) and VRAM/RAM capacity with 100% reversible rollback.**
 
-> **Part of the 4-Repo AI Stack:**
-> 1. **[local-aide-server](https://github.com/robloxbot012-wq/local-aide-server)** *(this repo)* — Windows Server PC optimization (RAM cleanup, zero-sleep/PCIe power tuning, LAN firewall, health diagnostics)
-> 2. **[local-aide](https://github.com/robloxbot012-wq/local-aide)** — 5-slot native C++ `llama-server` engine, MCP server, token-saving hooks, 5-slot WPF Monitor & nightly LoRA trainer
-> 3. **[JStack-Skills](https://github.com/robloxbot012-wq/JStack-Skills)** — Unified skills, rules, agents, `/bro`, `/newproject`, `/grill-me` & Prompt Translator for Cursor & Antigravity
-> 4. **[graphify](https://github.com/robloxbot012-wq/graphify)** — Deterministic AST codebase knowledge graph
+> **Part of the JStack AI Stack:**
+> 1. **`server-mode/` ([local-aide-server](https://github.com/robloxbot012-wq/local-aide-server))** *(this toolkit)* — Reversible Windows OS, power, service, Defender exclusion, memory/VBS, and VRAM optimization + health & benchmark CLIs
+> 2. **`local-aide/`** — 5-slot native C++ `llama-server` engine, async router, MCP tools, and single-tray WPF Monitor (`LocalAideMonitor`)
+> 3. **`skills/`, `rules/`, `agents/`, `prompt-translator/`** — Unified skills and rules for Cursor & Antigravity
+> 4. **`graphify/`** — Deterministic AST codebase knowledge graph
 
-This toolkit provides a comprehensive set of PowerShell scripts to optimize your Windows machine for running AI models, home automation servers, and other always-on services. It focuses on reducing system bloat, preventing sleep states, and ensuring optimal performance for 24/7 operation.
+## Optimization Profiles
 
-## What it does
-
-- **Startup Bloat Disabler & RAM Optimizer**: Automatically identifies and disables unnecessary startup applications and services that consume RAM and CPU cycles.
-- **Zero-Sleep & PCIe Power Tuning**: Configures power settings to prevent the system from sleeping or hibernating, ensuring your server is always available.
-- **LAN Firewall Helper**: Simplifies the process of configuring Windows Firewall rules for common AI and server ports.
-- **Health Diagnostics**: Provides a comprehensive health check of your system's readiness for server mode.
-- **100% Reversible Startup Backup**: All changes to startup applications are backed up and can be easily restored.
+| Profile | Reboot? | What It Optimizes |
+|---|---|---|
+| **`Safe`** | **0 reboots (live)** | Clones & activates a dedicated `"JStack Server Mode"` power scheme (zero AC sleep/hibernate/disk spindown, `VIDEOIDLE=600`, PCIe ASPM off, USB suspend off, 0% core parking, Zen 5 PB2-safe `PROCTHROTTLEMIN=5`); sets `Win32PrioritySeparation=0x18` (Long, Fixed quantum); boosts `llama-server`/`ollama` to `High`; stops/disables safe background services (`SysMain`, `WSearch`, `DiagTrack`, `Spooler`, `WSAIFabricSvc`, `lfsvc`, `MapsBroker`) and updater tasks; cleans desktop startup bloat (quarantining Startup stubs with SHA-256); adds targeted Windows Defender AI path/process exclusions while keeping Real-Time Protection **ON**; opens Private LAN ports (`11434`, `11435`). |
+| **`DedicatedAI`** | **1 controlled reboot** | Everything in `Safe`, plus stops/disables GPU-attached & vendor bloat (`SaladBowl`, `NVIDIA Overlay`, `FvSvc`/`PresentMon_x64`, `RadeonSoftware`/`AMDRSSrcExt`/`AMD Crash Defender`/`AMD External Events`, `Adobe*`, `GigabyteUpdateService`), disables `MMAgent` `MemoryCompression` + Prefetch, grants `SeLockMemoryPrivilege` via `secedit`, and disables VBS/HVCI (`DeviceGuard` / `HypervisorEnforcedCodeIntegrity`) while leaving `bcdedit hypervisorlaunchtype` intact by default so WSL2 remains usable. |
 
 ## Quick Start
 
-1.  **Clone the repository:**
-    ```bash
-    git clone https://github.com/robloxbot012-wq/local-aide-server.git
-    cd local-aide-server
-    ```
+```powershell
+# 1. (Optional) Copy server-mode.example.json -> server-mode.local.json to customize
+#    machine-specific AI exclusion paths and protected process/service allowlists.
+Copy-Item .\server-mode.example.json .\server-mode.local.json
 
-2.  **Run the setup script:**
-    ```powershell
-    .\setup-server-mode.ps1
-    ```
-    This single command will perform all the necessary optimizations. You can run it with elevated privileges (as Administrator) to also configure firewall rules.
+# 2. Preview all changes with zero mutations
+.\server-mode.ps1 -Action Apply -Profile DedicatedAI -DryRun
 
-## Individual Script Usage
+# 3. Apply Server Mode (Run PowerShell as Administrator)
+.\server-mode.ps1 -Action Apply -Profile Safe
+# Or full Dedicated AI profile (1 reboot):
+.\server-mode.ps1 -Action Apply -Profile DedicatedAI
 
-While the main setup script handles everything, you can also run individual scripts for more control.
+# 4. Install Admin-ACL Tray Helper (enables zero-UAC toggling from LocalAideMonitor's tray icon)
+.\server-mode.ps1 -Action InstallHelper
 
-| Script | Description | Example Usage |
-|---|---|---|
-| `.\scripts\ram-optimizer.ps1` | Disables startup bloat and closes running bloat processes. | `.\scripts\ram-optimizer.ps1 -DisableStartupBloat -CloseRunningBloat` |
-| `.\scripts\server-power-tune.ps1` | Applies power settings for zero-sleep and PCIe performance. | `.\scripts\server-power-tune.ps1 -Apply` |
-| `.\scripts\configure-firewall.ps1` | Configures firewall rules for specified ports. | `.\scripts\configure-firewall.ps1 -Ports 11434,11435` |
-| `.\scripts\server-health.ps1` | Runs a health check on the system. | `.\scripts\server-health.ps1` |
-| `.\scripts\restore-startup.ps1` | Restores startup applications from the backup. | `.\scripts\restore-startup.ps1` |
+# 5. Inspect Health & Benchmark
+.\scripts\server-health.ps1
+.\scripts\server-health.ps1 -Json
+.\scripts\bench-inference.ps1 -Endpoint http://127.0.0.1:11434 -Model qwen4-35b-a3b:iq4xs
 
-## Safety Guarantees
+# 6. 1-Command Rollback to Normal Desktop Mode
+.\restore-server-mode.ps1                   # Live restore (0 reboot)
+.\restore-server-mode.ps1 -RevertBootTier   # Full baseline restore (reverts VBS/MemCompression, 1 reboot)
+```
 
-- **Never kills active terminal jobs**: The RAM optimizer is designed to be safe and will not terminate any active processes in your terminal.
-- **Backs up every removed Run entry to JSON**: All changes to startup applications are backed up to a JSON file, allowing for easy restoration.
-- **Zero third-party dependencies**: All scripts are written in pure PowerShell and do not require any external dependencies.
+## Safety & Reversibility Guarantees
+
+- **Write-Once Immutable Baseline (`state/baseline-snapshot.json`):** Original power scheme GUID, raw registry service `Start` + `DelayedAutostart`, `RegistryValueKind`, Startup stubs (SHA-256 quarantined, never deleted), Defender delta exclusions, `MMAgent`, `SeLockMemoryPrivilege`, and `DeviceGuard` values are captured once and never overwritten by repeat runs.
+- **Strict Allowlist First:** Core OS, networking (`sshd`, `Tailscale`, `WireGuard*`, `SharedAccess`), display driver (`NVDisplay.ContainerLocalSystem`), AI engine (`llama-server`, `llama-router.mjs`), and custom protected processes/command lines can never be stopped or disabled.
+- **Defender Stays ON:** Never disables Real-Time Protection; rejects root drives and generic interpreters (`node.exe`, `powershell.exe`, `python.exe`).
+- **Admin-ACL Tray Security Boundary:** `InstallHelper` deploys scripts into `C:\ProgramData\LocalAideServerMode\bin` (`Users: ReadAndExecute`) behind 5 argument-free action-pinned Scheduled Tasks (`\LocalAideServerMode\*`) with user-SID execute permissions.
+
+## Automated Tests & Mirror Sync
+
+```powershell
+# Run pure PowerShell 5.1 AST + unit + dry-run + rollback tests
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\ServerMode.Tests.ps1
+
+# Verify SHA-256 mirror parity against local-aide-server
+.\scripts\sync-mirror.ps1 -TargetDir C:\Users\Jaydon\local-aide-server -VerifyOnly
+```
 
 ## License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+MIT — see [LICENSE](LICENSE).

@@ -11,7 +11,7 @@
 import http from "node:http";
 import { createHash } from "node:crypto";
 import { readFileSync, existsSync, statSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -252,17 +252,37 @@ function fetchEngineJson(path, timeoutMs = 4000) {
   });
 }
 
-function sampleVramBytes() {
-  try {
-    const out = execFileSync(
-      "nvidia-smi",
-      ["--query-gpu=memory.used", "--format=csv,noheader,nounits"],
-      { encoding: "utf8", timeout: 2000 }
-    ).trim();
-    const mib = Number(out.split(/\r?\n/)[0]);
-    if (Number.isFinite(mib) && mib > 0) return Math.round(mib * 1024 * 1024);
-  } catch {}
-  return 0;
+const VRAM_CACHE_TTL_MS = 5000;
+let cachedVramBytes = 0;
+let cachedVramAtMs = 0;
+let vramPollInFlight = null;
+
+function sampleVramBytesAsync() {
+  const now = Date.now();
+  if (cachedVramBytes > 0 && now - cachedVramAtMs < VRAM_CACHE_TTL_MS) {
+    return Promise.resolve(cachedVramBytes);
+  }
+  if (!vramPollInFlight) {
+    vramPollInFlight = new Promise((resolve) => {
+      execFile(
+        "nvidia-smi",
+        ["--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+        { encoding: "utf8", timeout: 2000, windowsHide: true },
+        (err, stdout) => {
+          vramPollInFlight = null;
+          if (!err && stdout) {
+            const mib = Number(String(stdout).trim().split(/\r?\n/)[0]);
+            if (Number.isFinite(mib) && mib > 0) {
+              cachedVramBytes = Math.round(mib * 1024 * 1024);
+              cachedVramAtMs = Date.now();
+            }
+          }
+          resolve(cachedVramBytes);
+        }
+      );
+    });
+  }
+  return cachedVramBytes > 0 ? Promise.resolve(cachedVramBytes) : vramPollInFlight;
 }
 
 function buildLlamaPayloadFromOllamaChat(oBody, slotId) {
@@ -709,7 +729,7 @@ const server = http.createServer(async (req, res) => {
       ]);
       if (health?.status !== "ok") return sendJson(res, 200, { models: [] });
       const info = readActiveModelInfo();
-      const vramBytes = sampleVramBytes() || info.sizeBytes;
+      const vramBytes = (await sampleVramBytesAsync()) || info.sizeBytes;
       const ctxLen = Array.isArray(liveSlots) && liveSlots.length > 0
         ? Number(liveSlots[0]?.n_ctx || SLOT_CTX_CAP) * liveSlots.length
         : Number(CFG.ctxTotal || 163840);

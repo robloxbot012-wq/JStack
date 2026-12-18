@@ -1,103 +1,58 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    Backwards-compatible setup entrypoint for JStack/server-mode.
+    Resolves all paths via $PSScriptRoot and delegates to server-mode.ps1.
+#>
+[CmdletBinding(SupportsShouldProcess = $true)]
 param(
+    [ValidateSet('Safe', 'DedicatedAI')][string]$Profile = 'Safe',
     [switch]$SkipPowerTune,
     [switch]$SkipFirewall,
     [switch]$SkipRamCleanup,
     [switch]$NoTask,
-    [int[]]$FirewallPorts = @(11434, 11435)
+    [switch]$InstallHelper,
+    [switch]$DryRun,
+    [int[]]$FirewallPorts = @(11434, 11435),
+    [string]$ConfigPath,
+    [string]$StateDir
 )
 
-$ErrorActionPreference = "Stop"
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
 
-function Write-Header {
-    param([string]$Message)
-    Write-Host "`n=== $Message ===" -ForegroundColor Cyan
-}
+$controller = Join-Path $PSScriptRoot 'server-mode.ps1'
+$simOnly = [bool]($DryRun -or $WhatIfPreference)
 
-function Write-Success {
-    param([string]$Message)
-    Write-Host "[SUCCESS] $Message" -ForegroundColor Green
-}
-
-function Write-Warning {
-    param([string]$Message)
-    Write-Host "[WARNING] $Message" -ForegroundColor Yellow
+if ($InstallHelper) {
+    Write-Host '=== Installing Admin-ACL Tray Helper Tasks ===' -ForegroundColor Cyan
+    $hArgs = @{ Action = 'InstallHelper' }
+    if ($ConfigPath) { $hArgs['ConfigPath'] = $ConfigPath }
+    if ($simOnly) { $hArgs['DryRun'] = $true }
+    & $controller @hArgs
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-function Write-Error {
-    param([string]$Message)
-    Write-Host "[ERROR] $Message" -ForegroundColor Red
+$applyArgs = @{
+    Action        = 'Apply'
+    Profile       = $Profile
+    FirewallPorts = $FirewallPorts
 }
+if ($SkipPowerTune) { $applyArgs['SkipPowerTune'] = $true }
+if ($SkipFirewall) { $applyArgs['SkipFirewall'] = $true }
+if ($SkipRamCleanup) { $applyArgs['SkipRamCleanup'] = $true }
+if ($NoTask) { $applyArgs['NoTask'] = $true }
+if ($simOnly) { $applyArgs['DryRun'] = $true }
+if ($ConfigPath) { $applyArgs['ConfigPath'] = $ConfigPath }
+if ($StateDir) { $applyArgs['StateDir'] = $StateDir }
 
-# Check if running as Administrator
-$isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+& $controller @applyArgs
+$applyCode = $LASTEXITCODE
 
-Write-Header "Local-AI-Server Setup"
+Write-Host ''
+$healthArgs = @{}
+if ($ConfigPath) { $healthArgs['ConfigPath'] = $ConfigPath }
+if ($StateDir) { $healthArgs['StateDir'] = $StateDir }
+& (Join-Path $PSScriptRoot 'scripts\server-health.ps1') @healthArgs
 
-# Step 1: RAM Optimizer
-if (-not $SkipRamCleanup) {
-    Write-Header "Step 1: RAM Optimizer"
-    try {
-        $ramOptimizerArgs = @("-DisableStartupBloat", "-CloseRunningBloat")
-        if (-not $NoTask) {
-            $ramOptimizerArgs += "-RegisterTask"
-        }
-        
-        & ".\scripts\ram-optimizer.ps1" @ramOptimizerArgs
-        Write-Success "RAM optimization completed"
-    }
-    catch {
-        Write-Error "Failed to run RAM optimizer: $_"
-    }
-}
-else {
-    Write-Warning "Skipping RAM cleanup (as requested)"
-}
-
-# Step 2: Power Tuning
-if (-not $SkipPowerTune) {
-    Write-Header "Step 2: Power Tuning"
-    try {
-        & ".\scripts\server-power-tune.ps1" -Apply
-        Write-Success "Power tuning applied"
-    }
-    catch {
-        Write-Error "Failed to apply power tuning: $_"
-    }
-}
-else {
-    Write-Warning "Skipping power tuning (as requested)"
-}
-
-# Step 3: Firewall Configuration
-if (-not $SkipFirewall) {
-    Write-Header "Step 3: Firewall Configuration"
-    if ($isAdmin) {
-        try {
-            & ".\scripts\configure-firewall.ps1" -Ports $FirewallPorts
-            Write-Success "Firewall rules configured for ports: $($FirewallPorts -join ', ')"
-        }
-        catch {
-            Write-Error "Failed to configure firewall: $_"
-        }
-    }
-    else {
-        Write-Warning "Not running as Administrator. To configure firewall rules, please re-run this script with elevated privileges."
-        Write-Warning "Firewall configuration skipped."
-    }
-}
-else {
-    Write-Warning "Skipping firewall configuration (as requested)"
-}
-
-# Step 4: Health Check
-Write-Header "Step 4: Server Health Check"
-try {
-    & ".\scripts\server-health.ps1"
-    Write-Success "Health check completed"
-}
-catch {
-    Write-Error "Failed to run health check: $_"
-}
-
-Write-Header "Setup Complete"
-Write-Host "Local-AI-Server setup has been completed. Review the health check output above for any issues." -ForegroundColor Green
+exit $applyCode

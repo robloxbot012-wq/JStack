@@ -6,7 +6,7 @@
  */
 import http from "node:http";
 import https from "node:https";
-import { writeFileSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 
@@ -18,18 +18,45 @@ function getArg(flag, fallback) {
 }
 const hasFlag = (flag) => args.includes(flag);
 
+const COMPARE_IDX = args.indexOf("--compare");
+if (COMPARE_IDX !== -1 && COMPARE_IDX + 2 < args.length) {
+  const a = JSON.parse(readFileSync(args[COMPARE_IDX + 1], "utf8"));
+  const b = JSON.parse(readFileSync(args[COMPARE_IDX + 2], "utf8"));
+  const fmtDelta = (name, va, minA, maxA, vb, minB, maxB, unit) => {
+    const delta = Math.round((vb - va) * 100) / 100;
+    const pct = va > 0 ? Math.round(((vb - va) / va) * 1000) / 10 : 0;
+    const spread = Math.max(maxA - minA, maxB - minB);
+    const verdict = Math.abs(delta) <= spread ? "NO_MEASURABLE_DIFF (within spread)" : (delta > 0 ? "FASTER" : "SLOWER");
+    return { metric: name, before: va, beforeRange: [minA, maxA], after: vb, afterRange: [minB, maxB], delta, pct, spread: Math.round(spread * 100) / 100, unit, verdict };
+  };
+  const comparisons = [];
+  if (a.uncachedPrefill && b.uncachedPrefill) {
+    comparisons.push(fmtDelta("uncachedPrefillPpTps", a.uncachedPrefill.medianPpTps, a.uncachedPrefill.minPpTps, a.uncachedPrefill.maxPpTps, b.uncachedPrefill.medianPpTps, b.uncachedPrefill.minPpTps, b.uncachedPrefill.maxPpTps, "tok/s"));
+  }
+  if (a.singleSlot && b.singleSlot) {
+    comparisons.push(fmtDelta("singleSlotDecodeTps", a.singleSlot.medianGenTps, a.singleSlot.minGenTps, a.singleSlot.maxGenTps, b.singleSlot.medianGenTps, b.singleSlot.minGenTps, b.singleSlot.maxGenTps, "tok/s"));
+  }
+  if (a.concurrent && b.concurrent) {
+    comparisons.push(fmtDelta("concurrentAggTps", a.concurrent.medianAggTps, a.concurrent.minAggTps, a.concurrent.maxAggTps, b.concurrent.medianAggTps, b.concurrent.minAggTps, b.concurrent.maxAggTps, "tok/s"));
+  }
+  console.log(JSON.stringify({ beforeLabel: a.label, afterLabel: b.label, comparisons }, null, 2));
+  process.exit(0);
+}
+
 const BASE_URL = (getArg("--url", "http://192.168.137.1:11434")).replace(/\/+$/, "");
 const STATS_URL = (getArg("--stats-url", "http://192.168.137.1:11435/stats"));
 const PROTOCOL = getArg("--protocol", "ollama"); // "ollama" | "openai"
 const MODEL = getArg("--model", "qwen4-35b-a3b:iq4xs");
 const LABEL = getArg("--label", PROTOCOL);
-const TRIALS = Math.max(1, Number(getArg("--trials", "3")));
+const WARMUP = Math.max(0, Number(getArg("--warmup", "2")));
+const TRIALS = Math.max(1, Number(getArg("--trials", "5")));
 const CONCURRENCY = Math.max(1, Number(getArg("--concurrency", "5")));
 const BURSTS = Math.max(0, Number(getArg("--bursts", "0")));
 const NUM_PREDICT = Math.max(32, Number(getArg("--max-tokens", "128")));
 const OUT_PATH = getArg("--out", "");
 const RUN_PARITY = hasFlag("--parity");
 const SKIP_PERF = hasFlag("--skip-perf");
+const SKIP_PREFILL = hasFlag("--skip-prefill");
 const LOCAL_SMI = hasFlag("--local-smi");
 
 const keepAliveAgent = new http.Agent({ keepAlive: true, maxSockets: 16 });
@@ -39,6 +66,13 @@ function median(nums) {
   const s = [...nums].sort((a, b) => a - b);
   const mid = Math.floor(s.length / 2);
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}
+function iqr(nums) {
+  if (nums.length < 4) return 0;
+  const s = [...nums].sort((a, b) => a - b);
+  const q1 = s[Math.floor((s.length - 1) * 0.25)];
+  const q3 = s[Math.floor((s.length - 1) * 0.75)];
+  return round2(q3 - q1);
 }
 function round2(n) { return Math.round(n * 100) / 100; }
 
@@ -149,7 +183,7 @@ async function chatOnce(messages, maxTokens = NUM_PREDICT, opts = {}) {
     max_tokens: maxTokens,
     temperature: 0,
     seed: 42,
-    cache_prompt: true,
+    cache_prompt: opts.cachePrompt !== false,
     chat_template_kwargs: { enable_thinking: false },
   };
   if (typeof opts.slotId === "number") body.id_slot = opts.slotId;
@@ -183,22 +217,85 @@ const SHARED_CODING_SYSTEM_PREFIX =
     `[ModuleRef-${i + 1}] service_${i + 1}(ctx: Context, payload: Buffer): Result<MetricsSnapshot, EngineError> validates invariants, enforces timeout <= 15000ms, tracks token counters, and preserves idempotent retry semantics across process restarts.`
   ).join(" ");
 
-async function runSingleSlotTrials() {
-  const results = [];
-  for (let i = 0; i < TRIALS; i++) {
-    const r = await chatOnce([
-      { role: "system", content: "Be concise and technically accurate." },
-      { role: "user", content: `Trial ${i + 1}: Explain in ~95 words how lock-free ring buffers prevent producer-consumer races.` },
-    ]);
-    results.push(r);
+async function runWarmup() {
+  for (let w = 0; w < WARMUP; w++) {
+    await chatOnce(
+      [
+        { role: "system", content: "Warmup." },
+        { role: "user", content: `Warmup pass ${w + 1}: reply with ok.` },
+      ],
+      16,
+      { slotId: 0, cachePrompt: false }
+    ).catch(() => {});
   }
-  const genArr = results.map((r) => r.genTps);
-  const ppArr = results.map((r) => r.ppTps).filter((v) => v > 0);
+}
+
+async function runUncachedPrefillTrials() {
+  const results = [];
+  let errors = 0;
+  const nonceBase = `${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+  for (let i = 0; i < TRIALS; i++) {
+    const nonce = `NONCE-${nonceBase}-TRIAL-${i + 1}`;
+    try {
+      const r = await chatOnce(
+        [
+          { role: "system", content: `[${nonce}] ${SHARED_CODING_SYSTEM_PREFIX}` },
+          { role: "user", content: `[${nonce}] Summarize the timeout invariant in one short sentence.` },
+        ],
+        24,
+        { slotId: 0, cachePrompt: false }
+      );
+      results.push(r);
+    } catch (err) {
+      errors++;
+      results.push({ error: err.message, ppTps: 0, promptMs: 0, promptTokens: 0, cachedTokens: 0, evalTokens: 0, genTps: 0 });
+    }
+  }
+  const ppArr = results.map((r) => r.ppTps || 0).filter((v) => v > 0);
+  const msArr = results.map((r) => r.promptMs || 0).filter((v) => v > 0);
+  const cachedArr = results.map((r) => r.cachedTokens || 0);
   return {
     trials: TRIALS,
-    medianGenTps: round2(median(genArr)),
-    minGenTps: round2(Math.min(...genArr)),
-    maxGenTps: round2(Math.max(...genArr)),
+    errors,
+    medianPpTps: ppArr.length ? round2(median(ppArr)) : 0,
+    minPpTps: ppArr.length ? round2(Math.min(...ppArr)) : 0,
+    maxPpTps: ppArr.length ? round2(Math.max(...ppArr)) : 0,
+    iqrPpTps: iqr(ppArr),
+    medianPromptMs: msArr.length ? round2(median(msArr)) : 0,
+    cachedTokensMax: cachedArr.length ? Math.max(...cachedArr) : 0,
+    medianPromptTokens: round2(median(results.map((r) => r.promptTokens || 0))),
+    raw: results.map(({ content, ...rest }) => rest),
+  };
+}
+
+async function runSingleSlotTrials() {
+  const results = [];
+  let errors = 0;
+  for (let i = 0; i < TRIALS; i++) {
+    try {
+      const r = await chatOnce(
+        [
+          { role: "system", content: "Be concise and technically accurate." },
+          { role: "user", content: `Trial ${i + 1}: Explain in ~120 words how lock-free ring buffers prevent producer-consumer races.` },
+        ],
+        Math.max(NUM_PREDICT, 192),
+        { slotId: 0, cachePrompt: false }
+      );
+      results.push(r);
+    } catch (err) {
+      errors++;
+      results.push({ error: err.message, evalTokens: 0, genTps: 0, ppTps: 0, wallMs: 0 });
+    }
+  }
+  const genArr = results.map((r) => r.genTps || 0).filter((v) => v > 0);
+  const ppArr = results.map((r) => r.ppTps || 0).filter((v) => v > 0);
+  return {
+    trials: TRIALS,
+    errors,
+    medianGenTps: genArr.length ? round2(median(genArr)) : 0,
+    minGenTps: genArr.length ? round2(Math.min(...genArr)) : 0,
+    maxGenTps: genArr.length ? round2(Math.max(...genArr)) : 0,
+    iqrGenTps: iqr(genArr),
     medianPpTps: ppArr.length ? round2(median(ppArr)) : 0,
     raw: results.map(({ content, ...rest }) => rest),
   };
@@ -272,6 +369,7 @@ async function runConcurrentTrials() {
     medianAggTps: round2(median(aggArr)),
     minAggTps: round2(Math.min(...aggArr)),
     maxAggTps: round2(Math.max(...aggArr)),
+    iqrAggTps: iqr(aggArr),
     medianPerSlotWallTps: round2(median(aggArr) / CONCURRENCY),
     turn1MedianPromptMs: firstPromptMs,
     turnNMedianPromptMs: lastPromptMs,
@@ -412,15 +510,20 @@ async function runParitySuite() {
 
 async function main() {
   const report = {
+    schemaVersion: 2,
     tsUtc: new Date().toISOString(),
     label: LABEL,
     url: BASE_URL,
     protocol: PROTOCOL,
     model: MODEL,
+    warmupDiscarded: WARMUP,
+    trialsConfigured: TRIALS,
     gpuBefore: await sampleGpu(),
   };
 
   if (!SKIP_PERF) {
+    if (WARMUP > 0) await runWarmup();
+    if (!SKIP_PREFILL) report.uncachedPrefill = await runUncachedPrefillTrials();
     report.singleSlot = await runSingleSlotTrials();
     report.concurrent = await runConcurrentTrials();
     if (BURSTS > 0) report.burstStress = await runBurstStress();

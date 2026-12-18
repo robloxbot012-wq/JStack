@@ -51,8 +51,14 @@ public sealed class LanStatsServer : IDisposable
     private readonly object _trainLock = new();
     private readonly LossHistoryStore _lossHistory = new(isServerHost: true);
     private int _launchedTrainPid;
+    private ServerModeController _serverModeController = new();
 
     public LossHistoryStore LossHistory => _lossHistory;
+    internal ServerModeController ServerModeController
+    {
+        get => _serverModeController;
+        set => _serverModeController = value ?? new ServerModeController();
+    }
     private static readonly JsonSerializerOptions _jsonOpts = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -154,6 +160,7 @@ public sealed class LanStatsServer : IDisposable
         bool serverOnline = _ollamaOnline || isTrainingActive;
         var snap = _store.BuildSnapshot("serverpc-host", Environment.MachineName, serverOnline, _latestGpu, _latestModels);
         snap.TrainingStatus = trainingStatus;
+        snap.ServerMode = _serverModeController.ReadStatus();
         _lossHistory.IngestTrainingStatus(snap.TrainingStatus);
         return snap;
     }
@@ -1591,6 +1598,41 @@ public sealed class LanStatsServer : IDisposable
         return (true, "200 OK", "");
     }
 
+    internal static (bool Allowed, string HttpStatus, string ErrorJson) AuthorizeServerModeMutation(
+        IPAddress? remoteIp,
+        IReadOnlyDictionary<string, string> headers,
+        string? expectedToken)
+    {
+        if (!IsTrustedLanOrLoopback(remoteIp))
+            return (false, "403 Forbidden", "{\"error\":\"forbidden\"}");
+        if (IsLoopbackIp(remoteIp))
+            return (true, "200 OK", "");
+        bool hasExpectedToken = !string.IsNullOrWhiteSpace(expectedToken) && expectedToken.Length >= 24;
+        if (!hasExpectedToken)
+            return (false, "401 Unauthorized", "{\"error\":\"lan token required for remote server-mode\"}");
+        return AuthorizeMutatingRequest(remoteIp, headers, expectedToken, requireLanToken: true);
+    }
+
+    internal async Task<(string HttpStatus, string JsonBody)> HandleServerModeActionBodyAsync(string body, CancellationToken ct)
+    {
+        ServerModeActionRequest? reqObj = null;
+        try
+        {
+            reqObj = JsonSerializer.Deserialize<ServerModeActionRequest>(body, _jsonOpts);
+        }
+        catch { }
+
+        if (reqObj == null || !ServerModeController.TryParseAction(reqObj.Action, out var actionKind))
+            return ("400 Bad Request", "{\"ok\":false,\"error\":\"invalid server-mode action\"}");
+
+        var result = await _serverModeController.ExecuteActionAsync(actionKind, ct);
+        string status = result.ExitCode == 409 ? "409 Conflict" : (result.Ok ? "200 OK" : "500 Internal Server Error");
+        return (status, JsonSerializer.Serialize(result));
+    }
+
+    internal Task<ServerModeOperationResult> HandleServerModeActionAsync(ServerModeActionKind action, CancellationToken ct)
+        => _serverModeController.ExecuteActionAsync(action, ct);
+
     internal static (bool Ok, string HttpStatus, string ErrorJson, string? CompactLine) ValidateAndCompactSampleJson(string body)
     {
         if (Encoding.UTF8.GetByteCount(body) > MaxSampleBodyBytes)
@@ -1639,10 +1681,22 @@ public sealed class LanStatsServer : IDisposable
                 var path = req.Path;
                 var bodyPart = req.Body;
 
+                bool isServerModeMutation = method.Equals("POST", StringComparison.OrdinalIgnoreCase) &&
+                                            path.StartsWith("/server-mode/", StringComparison.OrdinalIgnoreCase);
                 bool isMutating = method.Equals("POST", StringComparison.OrdinalIgnoreCase) &&
                                   (path.StartsWith("/ingest/", StringComparison.OrdinalIgnoreCase) ||
                                    path.StartsWith("/train/", StringComparison.OrdinalIgnoreCase));
-                if (isMutating)
+                if (isServerModeMutation)
+                {
+                    var remoteIp = (client.Client.RemoteEndPoint as IPEndPoint)?.Address;
+                    var (allowed, errStatus, errJson) = AuthorizeServerModeMutation(remoteIp, req.Headers, ReadGatewayToken());
+                    if (!allowed)
+                    {
+                        await WriteResponseAsync(stream, errStatus, errJson);
+                        return;
+                    }
+                }
+                else if (isMutating)
                 {
                     var remoteIp = (client.Client.RemoteEndPoint as IPEndPoint)?.Address;
                     var requireTok = string.Equals(Environment.GetEnvironmentVariable("LOCAL_AIDE_REQUIRE_LAN_TOKEN"), "1", StringComparison.Ordinal);
@@ -1708,6 +1762,16 @@ public sealed class LanStatsServer : IDisposable
                     var ev = JsonSerializer.Deserialize<TelemetryEvent>(bodyPart);
                     if (ev != null) _store.RecordFinish(ev, persistToDisk: true);
                     await WriteResponseAsync(stream, "200 OK", "{\"ok\":true}");
+                }
+                else if (method == "GET" && path == "/server-mode/status")
+                {
+                    var json = JsonSerializer.Serialize(_serverModeController.ReadStatus());
+                    await WriteResponseAsync(stream, "200 OK", json);
+                }
+                else if (method == "POST" && path == "/server-mode/action")
+                {
+                    var (status, json) = await HandleServerModeActionBodyAsync(bodyPart, _cts.Token);
+                    await WriteResponseAsync(stream, status, json);
                 }
                 else if (method == "POST" && path == "/train/start")
                 {

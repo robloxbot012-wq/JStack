@@ -260,4 +260,5 @@ public sealed class StatsSnapshot
     [JsonPropertyName("modeBreakdown")] public List<ModeStat> ModeBreakdown { get; set; } = new();
     [JsonPropertyName("recentJobs")] public List<TelemetryEvent> RecentJobs { get; set; } = new();
     [JsonPropertyName("trainingStatus")] public TrainingStatus TrainingStatus { get; set; } = new();
+    [JsonPropertyName("serverMode")] public ServerModeSnapshot? ServerMode { get; set; }
 }

@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 2,
+  "defaultProfile": "DedicatedAI",
+  "cpuMinStateAcPct": 5,
+  "videoIdleSecAc": 600,
+  "win32PrioritySeparationHex": "0x18",
+  "closeBrowsersInSafe": false,
+  "closeBrowsersInDedicatedAI": false,
+  "disableHypervisorLaunch": false,
+  "includeWslShutdown": true,
+  "terminalIdleThresholdMb": 500,
+  "ramGuardDelaySec": 45,
+  "protectedProcesses": [
+    "llama-server",
+    "ollama",
+    "LocalAideMonitor",
+    "sshd",
+    "tailscaled",
+    "tailscale-ipn",
+    "wireguard",
+    "FanControl"
+  ],
+  "protectedCommandLinePatterns": [
+    "llama-router\\.mjs",
+    "cloud-gateway\\.mjs"
+  ],
+  "protectedServices": [
+    "sshd",
+    "Tailscale",
+    "WireGuard*",
+    "SharedAccess",
+    "NVDisplay.ContainerLocalSystem"
+  ],
+  "protectedTasks": [
+    "*LocalAide*",
+    "*ServerMode*",
+    "*FanControl*"
+  ],
+  "extraDisableServices": [],
+  "extraDisableTasks": [],
+  "extraKillProcesses": [],
+  "extraDisableStartupRun": [],
+  "extraQuarantineStartupFiles": [],
+  "defenderExcludePaths": [
+    "C:\\Path\\To\\Models",
+    "C:\\Path\\To\\AI-Engine"
+  ],
+  "defenderExcludeProcesses": [
+    "C:\\Path\\To\\llama-server.exe",
+    "C:\\Path\\To\\ollama.exe"
+  ],
+  "firewallPorts": [
+    11434,
+    11435
+  ],
+  "inference": {
+    "endpoint": "http://127.0.0.1:11434",
+    "engineEndpoint": "http://127.0.0.1:11436",
+    "protocol": "openai",
+    "model": "qwen4-35b-a3b:iq4xs",
+    "priorityClass": "High",
+    "priorityProcesses": [
+      "llama-server",
+      "ollama"
+    ]
+  }
+}

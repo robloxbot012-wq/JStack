@@ -7,6 +7,7 @@ public sealed record AppSettings
     public string AntigravityBrainPath { get; init; } = "";
     public string AntigravitySummariesDbPath { get; init; } = "";
     public string GeminiCliPath { get; init; } = "";
+    public string ServerModeToolkitPath { get; init; } = "";
 
     public int CloudRefreshIntervalSeconds { get; init; } = 60;
     public int GitHubRefreshIntervalSeconds { get; init; } = 600;

@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
@@ -26,6 +27,16 @@ public partial class App : System.Windows.Application
     private Icon? _iconGreen;
     private Icon? _iconAmber;
     private Icon? _iconRed;
+    private Forms.ToolStripMenuItem? _smHeaderItem;
+    private Forms.ToolStripMenuItem? _smToggleItem;
+    private Forms.ToolStripMenuItem? _smSafeProfileItem;
+    private Forms.ToolStripMenuItem? _smDedicatedProfileItem;
+    private Forms.ToolStripMenuItem? _smRestoreFullItem;
+    private Forms.ToolStripMenuItem? _smRebootItem;
+    private Forms.ToolStripMenuItem? _smHealthItem;
+    private ServerModeProfile _preferredServerModeProfile = ServerModeProfile.DedicatedAI;
+    private int _serverModeBusy;
+    private ServerModeSnapshot? _lastServerModeSnap;
 
     private TelemetryStore? _store;
     private StatsPoller? _poller;
@@ -120,6 +131,13 @@ public partial class App : System.Windows.Application
                 Environment.Exit(3);
                 return;
             }
+            var smJson = await http.GetStringAsync("http://127.0.0.1:11439/server-mode/status");
+            var smSnap = ServerModeController.ParseStateJson(smJson);
+            if (smSnap.ParsedPhase == ServerModePhase.Unknown)
+            {
+                Environment.Exit(5);
+                return;
+            }
 
             // Exercise spring math convergence
             double p = 0, v = 0;
@@ -197,6 +215,40 @@ public partial class App : System.Windows.Application
         menu.Items.Add("Cloud AI Analytics", null, (_, _) => OpenSection(NavSection.Cloud));
         menu.Items.Add("GitHub Activity", null, (_, _) => OpenSection(NavSection.GitHub));
         menu.Items.Add(new Forms.ToolStripSeparator());
+
+        // Single-tray Server Mode controls (zero second NotifyIcon)
+        _smHeaderItem = new Forms.ToolStripMenuItem("Server Mode: Checking...") { Enabled = false };
+        _smToggleItem = new Forms.ToolStripMenuItem("Enable Server Mode", null, async (_, _) => await OnToggleServerModeClickedAsync());
+
+        var profileMenu = new Forms.ToolStripMenuItem("Server Mode Profile");
+        _smSafeProfileItem = new Forms.ToolStripMenuItem("Safe (Live, No Reboot)", null, async (_, _) =>
+        {
+            _preferredServerModeProfile = ServerModeProfile.Safe;
+            await ExecuteTrayServerModeAsync(ServerModeActionKind.ApplySafe);
+        });
+        _smDedicatedProfileItem = new Forms.ToolStripMenuItem("Dedicated AI (Max Tok/s, 1 Reboot)", null, async (_, _) =>
+        {
+            _preferredServerModeProfile = ServerModeProfile.DedicatedAI;
+            await ExecuteTrayServerModeAsync(ServerModeActionKind.ApplyDedicatedAI);
+        });
+        profileMenu.DropDownItems.Add(_smSafeProfileItem);
+        profileMenu.DropDownItems.Add(_smDedicatedProfileItem);
+
+        _smRestoreFullItem = new Forms.ToolStripMenuItem("Restore Full Desktop (Revert Boot Tier)", null, async (_, _) =>
+            await ExecuteTrayServerModeAsync(ServerModeActionKind.RestoreFull))
+        { Visible = false };
+        _smRebootItem = new Forms.ToolStripMenuItem("Reboot ServerPC to Apply Kernel Tweaks...", null, (_, _) => OnRebootServerPcClicked())
+        { Visible = false };
+        _smHealthItem = new Forms.ToolStripMenuItem("Run Server Mode Health Check", null, (_, _) => OnRunHealthCheckClicked());
+
+        menu.Items.Add(_smHeaderItem);
+        menu.Items.Add(_smToggleItem);
+        menu.Items.Add(profileMenu);
+        menu.Items.Add(_smRestoreFullItem);
+        menu.Items.Add(_smRebootItem);
+        menu.Items.Add(_smHealthItem);
+
+        menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("Toggle Compact Mini-Bar", null, (_, _) => ToggleMiniBar());
         menu.Items.Add("Settings...", null, (_, _) => { OpenDashboard(); _mainWindow?.OpenSettings(); });
         menu.Items.Add("Refresh Now", null, async (_, _) =>
@@ -232,6 +284,144 @@ public partial class App : System.Windows.Application
         string state = snap.QuietHours ? "Quiet" : (snap.ServerOnline ? "Online" : "Offline");
         string tip = $"Local-Aide ({state}) | {snap.ActiveSlots}/{snap.MaxSlots} slots | {snap.CurrentTps:0.0} t/s";
         _trayIcon.Text = tip.Length > 63 ? tip[..63] : tip;
+        UpdateServerModeMenu(snap.ServerMode);
+    }
+
+    private void UpdateServerModeMenu(ServerModeSnapshot? sm)
+    {
+        _lastServerModeSnap = sm;
+        if (_smHeaderItem == null || _smToggleItem == null) return;
+
+        bool busy = Interlocked.CompareExchange(ref _serverModeBusy, 0, 0) != 0;
+        if (sm == null || sm.ParsedPhase == ServerModePhase.NotInstalled)
+        {
+            _smHeaderItem.Text = "Server Mode: Not Installed";
+            _smToggleItem.Text = "Enable Server Mode";
+            _smToggleItem.Checked = false;
+            _smToggleItem.Enabled = false;
+            if (_smRestoreFullItem != null) _smRestoreFullItem.Visible = false;
+            if (_smRebootItem != null) _smRebootItem.Visible = false;
+            return;
+        }
+
+        string hostLabel = string.IsNullOrWhiteSpace(sm.MachineName) ? "ServerPC" : sm.MachineName;
+        string statusText = sm.ParsedPhase switch
+        {
+            ServerModePhase.ServerModeSafe                      => $"Server Mode ({hostLabel}): ON - Safe",
+            ServerModePhase.ServerModeDedicatedAI_Active        => $"Server Mode ({hostLabel}): ON - Dedicated AI",
+            ServerModePhase.ServerModeDedicatedAI_RebootPending => $"Server Mode ({hostLabel}): ON (Reboot Pending)",
+            ServerModePhase.NormalDesktop_RebootPending         => $"Server Mode ({hostLabel}): OFF (Reboot Pending)",
+            ServerModePhase.Applying                            => $"Server Mode ({hostLabel}): Applying...",
+            ServerModePhase.Restoring                           => $"Server Mode ({hostLabel}): Restoring...",
+            ServerModePhase.Degraded                            => $"Server Mode ({hostLabel}): Degraded",
+            ServerModePhase.NormalDesktop                       => $"Server Mode ({hostLabel}): OFF",
+            _                                                   => $"Server Mode ({hostLabel}): {sm.Phase}"
+        };
+
+        _smHeaderItem.Text = busy ? $"Server Mode ({hostLabel}): Switching..." : statusText;
+        _smToggleItem.Enabled = !busy;
+        _smToggleItem.Checked = sm.Enabled;
+        _smToggleItem.Text = sm.Enabled
+            ? "Disable Server Mode (Restore Live Desktop)"
+            : $"Enable Server Mode ({_preferredServerModeProfile})";
+
+        if (_smSafeProfileItem != null)
+        {
+            _smSafeProfileItem.Checked = string.Equals(sm.ActiveProfile, "Safe", StringComparison.OrdinalIgnoreCase);
+            _smSafeProfileItem.Enabled = !busy;
+        }
+        if (_smDedicatedProfileItem != null)
+        {
+            _smDedicatedProfileItem.Checked = string.Equals(sm.ActiveProfile, "DedicatedAI", StringComparison.OrdinalIgnoreCase);
+            _smDedicatedProfileItem.Enabled = !busy;
+        }
+        if (_smRestoreFullItem != null)
+        {
+            _smRestoreFullItem.Visible = sm.BootTierApplied;
+            _smRestoreFullItem.Enabled = !busy;
+        }
+        if (_smRebootItem != null)
+        {
+            _smRebootItem.Visible = sm.RebootPending && (_poller?.IsServerHostMode == true);
+            _smRebootItem.Enabled = !busy;
+        }
+    }
+
+    private async Task OnToggleServerModeClickedAsync()
+    {
+        bool currentlyEnabled = _lastServerModeSnap?.Enabled == true;
+        ServerModeActionKind action = currentlyEnabled
+            ? ServerModeActionKind.RestoreLive
+            : (_preferredServerModeProfile == ServerModeProfile.Safe
+                ? ServerModeActionKind.ApplySafe
+                : ServerModeActionKind.ApplyDedicatedAI);
+        await ExecuteTrayServerModeAsync(action);
+    }
+
+    private async Task ExecuteTrayServerModeAsync(ServerModeActionKind action)
+    {
+        if (_poller == null) return;
+        if (Interlocked.CompareExchange(ref _serverModeBusy, 1, 0) != 0) return;
+        UpdateServerModeMenu(_lastServerModeSnap);
+        try
+        {
+            var res = await _poller.ExecuteServerModeActionAsync(action);
+            if (_poller != null) await _poller.PollOnceAsync();
+            var icon = res.Ok ? Forms.ToolTipIcon.Info : (res.CancelledByUser ? Forms.ToolTipIcon.Warning : Forms.ToolTipIcon.Error);
+            var title = res.Ok ? "JStack Server Mode" : "JStack Server Mode Warning";
+            var msg = string.IsNullOrWhiteSpace(res.Summary) ? $"Action {action} finished (exit {res.ExitCode})." : res.Summary;
+            _trayIcon?.ShowBalloonTip(4500, title, msg, icon);
+        }
+        catch (Exception ex)
+        {
+            _trayIcon?.ShowBalloonTip(4500, "JStack Server Mode Error", ex.Message, Forms.ToolTipIcon.Error);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _serverModeBusy, 0);
+            _ = Dispatcher.BeginInvoke(new Action(() => UpdateServerModeMenu(_poller?.Latest.ServerMode ?? _lastServerModeSnap)));
+        }
+    }
+
+    private void OnRebootServerPcClicked()
+    {
+        if (_poller?.IsServerHostMode != true) return;
+        var trainState = (_poller.Latest.TrainingStatus?.State ?? "").Trim().ToLowerInvariant();
+        bool training = trainState == "running" || trainState == "evaluating";
+        string warn = training
+            ? "WARNING: LoRA training is currently running! Rebooting will interrupt training.\n\nReboot ServerPC now to finalize kernel/memory changes?"
+            : "Reboot ServerPC now to finalize VBS/HVCI, Memory Compression, and Lock Pages changes?";
+        var choice = System.Windows.MessageBox.Show(warn, "Reboot ServerPC", MessageBoxButton.YesNo, training ? MessageBoxImage.Warning : MessageBoxImage.Question);
+        if (choice == MessageBoxResult.Yes)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo("shutdown.exe", "/r /t 5 /c \"JStack Server Mode kernel tier reboot\"") { UseShellExecute = false, CreateNoWindow = true });
+            }
+            catch (Exception ex)
+            {
+                _trayIcon?.ShowBalloonTip(4500, "Reboot Failed", ex.Message, Forms.ToolTipIcon.Error);
+            }
+        }
+    }
+
+    private void OnRunHealthCheckClicked()
+    {
+        if (_poller?.IsServerHostMode != true)
+        {
+            _ = _poller?.PollOnceAsync();
+            return;
+        }
+        var ctrl = new ServerModeController();
+        var (toolkitRoot, _, _) = ctrl.DiscoverPaths();
+        if (string.IsNullOrWhiteSpace(toolkitRoot)) return;
+        string healthScript = Path.Combine(toolkitRoot, "scripts", "server-health.ps1");
+        if (!File.Exists(healthScript)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo("powershell.exe", $"-NoProfile -NoExit -ExecutionPolicy Bypass -File \"{healthScript}\"") { UseShellExecute = true });
+        }
+        catch { }
     }
 
     [DllImport("user32.dll", SetLastError = true)]

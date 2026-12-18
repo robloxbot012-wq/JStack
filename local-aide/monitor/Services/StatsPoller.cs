@@ -118,6 +118,60 @@ public sealed class StatsPoller : IDisposable
         return false;
     }
 
+    public async Task<ServerModeOperationResult> ExecuteServerModeActionAsync(
+        ServerModeActionKind action,
+        CancellationToken ct = default)
+    {
+        // Strict host isolation: execute locally ONLY when running in ServerPC Host Mode.
+        // Client machines (e.g., thispc) NEVER invoke local Server Mode against themselves;
+        // they forward strictly to ServerPC over authenticated LAN HTTP (:11435).
+        if (_hostServer != null)
+        {
+            var res = await _hostServer.HandleServerModeActionAsync(action, ct);
+            _ = PollOnceAsync();
+            return res;
+        }
+
+        RefreshRemoteConfigIfNeeded();
+        var payload = JsonSerializer.Serialize(new ServerModeActionRequest { Action = action.ToString() });
+        string lastError = "ServerPC unreachable over LAN (:11435).";
+
+        foreach (var host in _remoteHosts)
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Post, $"http://{host}:11435/server-mode/action");
+                req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+                if (!string.IsNullOrWhiteSpace(_remoteGatewayToken))
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _remoteGatewayToken);
+                using var client = CreateFreshHttpClient(TimeSpan.FromSeconds(95));
+                using var resp = await client.SendAsync(req, ct);
+                var body = await resp.Content.ReadAsStringAsync(ct);
+                var parsed = ServerModeController.ParseOperationResultJson(body);
+                if (parsed != null)
+                {
+                    _ = PollOnceAsync();
+                    return parsed;
+                }
+                lastError = $"HTTP {(int)resp.StatusCode} from {host}: {body}";
+                if (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized || resp.StatusCode == System.Net.HttpStatusCode.Forbidden)
+                    break;
+            }
+            catch (Exception ex)
+            {
+                lastError = $"{host}: {ex.Message}";
+            }
+        }
+
+        return new ServerModeOperationResult
+        {
+            Ok = false,
+            Action = action.ToString(),
+            ExitCode = 1,
+            Summary = lastError
+        };
+    }
+
     public StatsPoller(TelemetryStore localStore)
     {
         _localStore = localStore;

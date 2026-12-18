@@ -9,9 +9,10 @@
  *   --drain-for-lora       : Stop llama-server.exe cleanly so A:\qwen4-lora gets 100% free VRAM
  */
 import http from "node:http";
-import { readFileSync, writeFileSync, existsSync, openSync, readdirSync, mkdirSync, unlinkSync, linkSync } from "node:fs";
+import os from "node:os";
+import { readFileSync, writeFileSync, existsSync, openSync, readdirSync, mkdirSync, unlinkSync, linkSync, statSync, renameSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -132,8 +133,20 @@ function stopRouterAndLlama() {
   );
 }
 
+function rotateLogIfOversized(logPath, maxBytes = 20 * 1024 * 1024) {
+  try {
+    if (existsSync(logPath) && statSync(logPath).size > maxBytes) {
+      const bak = `${logPath}.prev`;
+      if (existsSync(bak)) unlinkSync(bak);
+      renameSync(logPath, bak);
+    }
+  } catch {}
+}
+
 function spawnDetached(exe, spawnArgs, envExtra, logName, cwdOverride = undefined) {
-  const outFd = openSync(join(LOG_DIR, logName), "a");
+  const fullLog = join(LOG_DIR, logName);
+  rotateLogIfOversized(fullLog);
+  const outFd = openSync(fullLog, "a");
   const child = spawn(exe, spawnArgs, {
     cwd: cwdOverride,
     detached: true,
@@ -145,7 +158,7 @@ function spawnDetached(exe, spawnArgs, envExtra, logName, cwdOverride = undefine
   return child.pid;
 }
 
-function resolveCudaRuntimeEnv(cfg) {
+export function resolveCudaRuntimeEnv(cfg) {
   const libDir = dirname(cfg.engineExe);
   const cuda13 = join(libDir, "cuda_v13");
   const cuda12 = join(libDir, "cuda_v12");
@@ -157,20 +170,34 @@ function resolveCudaRuntimeEnv(cfg) {
     env: {
       [pathKey]: `${useDir};${libDir};${curPath}`,
       GGML_CUDA_ENABLE_UNIFIED_MEMORY: "0",
+      CUDA_DEVICE_ORDER: "PCI_BUS_ID",
+      CUDA_VISIBLE_DEVICES: String(cfg.cudaVisibleDevices ?? "0"),
     },
   };
 }
 
-function buildLlamaServerArgs(cfg, host, port) {
-  const modelPath = resolveModelBlobPath(cfg);
+export function resolveSafeLoadMode(cfg, freeMemBytes = os.freemem()) {
+  const requested = String(cfg.loadMode || "none").trim().toLowerCase();
+  const minFreeBytes = Number(cfg.mlockMinFreeRamMiB ?? 3072) * 1024 * 1024;
+  if ((requested === "mlock" || requested === "mmap+mlock") && freeMemBytes < minFreeBytes) {
+    console.error(`[switch-engine] Safety floor blocked loadMode=${requested} (freeRAM=${Math.round(freeMemBytes / 1048576)} MiB < ${Math.round(minFreeBytes / 1048576)} MiB); falling back to none`);
+    return "none";
+  }
+  return requested || "none";
+}
+
+export function buildLlamaServerArgs(cfg, host, port, opts = {}) {
+  const modelPath = opts.modelPathOverride || resolveModelBlobPath(cfg);
+  const safeLoadMode = resolveSafeLoadMode(cfg, opts.freeMemBytes ?? os.freemem());
+  const logVerbosity = Number.isFinite(Number(cfg.logVerbosity)) ? Math.max(0, Number(cfg.logVerbosity)) : 1;
   const a = [
     "--host", host,
     "--port", String(port),
     "--model", modelPath,
     "--no-webui",
     "--offline",
-    "--load-mode", cfg.loadMode || "none",
-    "--log-verbosity", "4",
+    "--load-mode", safeLoadMode,
+    "--log-verbosity", String(logVerbosity),
     "-ngl", "99",
     "-np", String(cfg.nParallel || 5),
     "-c", String(cfg.ctxTotal || 163840),
@@ -191,6 +218,8 @@ function buildLlamaServerArgs(cfg, host, port) {
     if (cfg.kvUnifiedPerSlot) a.push("--kv-unified-per-slot", String(cfg.kvUnifiedPerSlot));
   }
   if (Number(cfg.threads || 0) > 0) a.push("-t", String(Number(cfg.threads)));
+  if (Number(cfg.threadsBatch || 0) > 0) a.push("-tb", String(Number(cfg.threadsBatch)));
+  if (Number(cfg.threadsHttp || 0) > 0) a.push("--threads-http", String(Number(cfg.threadsHttp)));
   if (Number.isFinite(Number(cfg.prio))) a.push("--prio", String(Number(cfg.prio)));
   if (Number.isFinite(Number(cfg.poll))) a.push("--poll", String(Number(cfg.poll)));
   if (cfg.specType && String(cfg.specType) !== "none") {
@@ -360,7 +389,10 @@ async function main() {
   process.exit(2);
 }
 
-main().catch((err) => {
-  console.error("SWITCH_ENGINE_FATAL:", err?.message || err);
-  process.exit(1);
-});
+const isMainModule = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+if (isMainModule) {
+  main().catch((err) => {
+    console.error("SWITCH_ENGINE_FATAL:", err?.message || err);
+    process.exit(1);
+  });
+}

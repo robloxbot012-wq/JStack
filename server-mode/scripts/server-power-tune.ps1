@@ -1,205 +1,278 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Configures Windows power settings for server/inference workloads.
-
-.DESCRIPTION
-    Sets power plan to High Performance (or Ultimate Performance if available),
-    disables sleep/hibernate/disk spindown/monitor timeout on AC,
-    disables PCIe Link State Power Management, and disables USB selective suspend.
-    Optionally boosts inference process priority.
-
-.PARAMETER Apply
-    Applies the power settings (requires Administrator for system-wide changes).
-
-.PARAMETER StatusOnly
-    Shows current power settings without making changes.
-
-.PARAMETER BoostInferencePriority
-    Sets PriorityClass = 'High' on running llama-server / ollama processes.
-
-.EXAMPLE
-    .\server-power-tune.ps1 -StatusOnly
-    Shows current power configuration.
-
-.EXAMPLE
-    .\server-power-tune.ps1 -Apply
-    Applies all power optimizations (may require admin).
-
-.EXAMPLE
-    .\server-power-tune.ps1 -Apply -BoostInferencePriority
-    Applies power settings and boosts inference process priority.
+    Configures or restores Windows power plan, CPU core parking, PCIe ASPM,
+    Win32PrioritySeparation, and inference process priority for Server Mode.
 #>
-
-[CmdletBinding()]
+[CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [switch]$Apply,
+    [switch]$Restore,
     [switch]$StatusOnly,
-    [switch]$BoostInferencePriority
+    [switch]$BoostInferencePriority,
+    [switch]$DryRun,
+    [string]$ConfigPath,
+    [string]$StateDir
 )
 
-function Test-Administrator {
-    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
-    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$scriptRoot = Split-Path -Parent $PSScriptRoot
+Import-Module (Join-Path $scriptRoot 'lib\ServerMode.Core.psm1') -Force -DisableNameChecking
+
+$defaults = Get-ServerModeDefaultPaths -ScriptRoot $scriptRoot
+if (-not $StateDir) { $StateDir = $defaults.StateDir }
+$cfg = Import-ServerModeConfig -ConfigPath $ConfigPath -ScriptRoot $scriptRoot
+$isAdmin = Test-ServerModeAdmin
+$simOnly = [bool]($DryRun -or $WhatIfPreference)
+
+$ultimateTemplateGuid = 'e9a42b02-d5df-448d-aa00-03f14749eb61'
+$highPerfTemplateGuid = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
+$managedPlanName = 'JStack Server Mode'
+$priorityRegPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl'
+
+function Invoke-PowerCfgChecked {
+    param([string[]]$Arguments)
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = & powercfg @Arguments 2>&1
+        $code = $LASTEXITCODE
+        return [pscustomobject]@{ ExitCode = $code; Output = (($out | ForEach-Object { [string]$_ }) -join "`n") }
+    } finally {
+        $ErrorActionPreference = $prev
+    }
 }
 
-function Get-PowerPlanInfo {
-    $plans = powercfg /list
-    $activeLine = $plans | Where-Object { $_ -match '\(Active\)' }
-    if ($activeLine) {
-        $guid = ($activeLine -split '\s+')[1]
-        return $guid
+function Find-SchemeByName {
+    param([string]$PlanName)
+    $res = Invoke-PowerCfgChecked -Arguments @('/list')
+    foreach ($line in ($res.Output -split "`r?`n")) {
+        if ($line -match [regex]::Escape("($PlanName)") -and $line -match '([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})') {
+            return $Matches[1].ToLowerInvariant()
+        }
     }
     return $null
 }
 
-function Set-PowerSetting {
-    param(
-        [string]$SchemeGuid,
-        [string]$SubGroup,
-        [string]$Setting,
-        [string]$ValueAC
-    )
-    
-    if (-not $isAdmin) {
-        Write-Host "  [SKIP] $Setting (requires admin)" -ForegroundColor Yellow
-        return
+function Get-CurrentActiveScheme {
+    $res = Invoke-PowerCfgChecked -Arguments @('/getactivescheme')
+    $parsed = Parse-PowerCfgActiveGuid -PowerCfgText $res.Output
+    if ($null -eq $parsed) {
+        $listRes = Invoke-PowerCfgChecked -Arguments @('/list')
+        $parsed = Parse-PowerCfgActiveGuid -PowerCfgText $listRes.Output
     }
-    
-    try {
-        powercfg /setacvalueindex $SchemeGuid $SubGroup $Setting $ValueAC 2>&1 | Out-Null
-        powercfg /setactive $SchemeGuid 2>&1 | Out-Null
-        Write-Host "  [OK] $Setting = $ValueAC" -ForegroundColor Green
-    } catch {
-        Write-Host "  [FAIL] $Setting : $_" -ForegroundColor Red
+    return $parsed
+}
+
+if ($StatusOnly) {
+    $active = Get-CurrentActiveScheme
+    $sleepVal = Parse-PowerCfgAcIndex (Invoke-PowerCfgChecked -Arguments @('/query', 'SCHEME_CURRENT', 'SUB_SLEEP', 'STANDBYIDLE')).Output
+    $hibVal = Parse-PowerCfgAcIndex (Invoke-PowerCfgChecked -Arguments @('/query', 'SCHEME_CURRENT', 'SUB_SLEEP', 'HIBERNATEIDLE')).Output
+    $aspmVal = Parse-PowerCfgAcIndex (Invoke-PowerCfgChecked -Arguments @('/query', 'SCHEME_CURRENT', 'SUB_PCIEXPRESS', 'ASPM')).Output
+    $prioVal = $null
+    try { $prioVal = (Get-ItemProperty -Path $priorityRegPath -Name 'Win32PrioritySeparation' -ErrorAction SilentlyContinue).Win32PrioritySeparation } catch {}
+    return [ordered]@{
+        isAdmin                 = $isAdmin
+        activeSchemeGuid        = if ($active) { $active.Guid } else { $null }
+        activeSchemeName        = if ($active) { $active.Name } else { 'Unknown' }
+        acSleepSec              = $sleepVal
+        acHibernateSec          = $hibVal
+        acPcieAspm              = $aspmVal
+        win32PrioritySeparation = $prioVal
     }
 }
 
-$isAdmin = Test-Administrator
+if (-not $Apply -and -not $Restore -and -not $BoostInferencePriority) {
+    Write-Host 'No action specified. Use -Apply, -Restore, -StatusOnly, or -BoostInferencePriority.' -ForegroundColor Yellow
+    return [ordered]@{ status = 'NoOp'; changes = 0; errors = @() }
+}
 
-Write-Host "=== Server Power Tune ===" -ForegroundColor Cyan
-Write-Host "Administrator: $isAdmin" -ForegroundColor $(if ($isAdmin) { 'Green' } else { 'Yellow' })
-Write-Host ""
+$changes = 0
+$errors = @()
+$warnings = @()
+$baseline = Read-BaselineSnapshot -StateDir $StateDir
+$baselineDirty = $false
 
-# --- Status Only Mode ---
-if ($StatusOnly) {
-    Write-Host "Current Power Plan:" -ForegroundColor Cyan
-    $activeGuid = Get-PowerPlanInfo
-    if ($activeGuid) {
-        powercfg /getactivescheme
-    } else {
-        Write-Host "  Could not determine active power plan." -ForegroundColor Yellow
+if ($Apply) {
+    if (-not $isAdmin -and -not $simOnly) {
+        $errors += 'Administrator privileges required to apply power and scheduler tuning.'
+        return [ordered]@{ status = 'Failed'; changes = 0; errors = $errors; warnings = $warnings }
     }
-    
-    Write-Host ""
-    Write-Host "AC Sleep/Hibernate Status:" -ForegroundColor Cyan
-    $sleepAc = powercfg /query SCHEME_CURRENT SUB_SLEEP STANDBYIDLE | Select-String 'AC Setting Index'
-    $hibernateAc = powercfg /query SCHEME_CURRENT SUB_SLEEP HIBERNATEIDLE | Select-String 'AC Setting Index'
-    
-    if ($sleepAc) { Write-Host "  Standby (AC): $($sleepAc.Line.Trim())" }
-    if ($hibernateAc) { Write-Host "  Hibernate (AC): $($hibernateAc.Line.Trim())" }
-    
-    Write-Host ""
-    Write-Host "Inference Processes:" -ForegroundColor Cyan
-    $inferenceProcs = Get-Process -Name 'llama-server', 'ollama' -ErrorAction SilentlyContinue
-    if ($inferenceProcs) {
-        foreach ($proc in $inferenceProcs) {
-            Write-Host "  $($proc.Name) (PID: $($proc.Id)) - Priority: $($proc.PriorityClass)"
+
+    $active = Get-CurrentActiveScheme
+    if ($active) {
+        if (Save-BaselineKeyOnce -Baseline $baseline -PathSegments @('power', 'originalSchemeGuid') -Value $active.Guid) { $baselineDirty = $true }
+        if (Save-BaselineKeyOnce -Baseline $baseline -PathSegments @('power', 'originalSchemeName') -Value $active.Name) { $baselineDirty = $true }
+    }
+
+    $managedGuid = $null
+    if ($baseline['power'] -is [System.Collections.IDictionary] -and $baseline['power'].Contains('managedServerSchemeGuid') -and $baseline['power']['managedServerSchemeGuid']) {
+        $candidateGuid = [string]$baseline['power']['managedServerSchemeGuid']
+        $listTxt = (Invoke-PowerCfgChecked -Arguments @('/list')).Output
+        if ($listTxt -match [regex]::Escape($candidateGuid)) { $managedGuid = $candidateGuid }
+    }
+    if (-not $managedGuid) {
+        $managedGuid = Find-SchemeByName -PlanName $managedPlanName
+    }
+
+    if (-not $managedGuid) {
+        if ($simOnly) {
+            Write-Host "[DryRun] Would clone dedicated power plan '$managedPlanName' from Ultimate/High Performance." -ForegroundColor Cyan
+            $managedGuid = '00000000-0000-0000-0000-000000000000'
+            $changes++
+        } else {
+            $templateCandidates = @($ultimateTemplateGuid, $highPerfTemplateGuid)
+            if ($active) { $templateCandidates += $active.Guid }
+            foreach ($tpl in $templateCandidates) {
+                $dup = Invoke-PowerCfgChecked -Arguments @('/duplicatescheme', $tpl)
+                if ($dup.ExitCode -eq 0 -and $dup.Output -match '([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})') {
+                    $managedGuid = $Matches[1].ToLowerInvariant()
+                    $null = Invoke-PowerCfgChecked -Arguments @('/changename', $managedGuid, $managedPlanName, 'Dedicated high-throughput Server Mode power profile')
+                    break
+                }
+            }
+            if (-not $managedGuid) {
+                $errors += 'Failed to create dedicated JStack Server Mode power scheme.'
+                return [ordered]@{ status = 'Failed'; changes = $changes; errors = $errors; warnings = $warnings }
+            }
+            $baseline['power']['managedServerSchemeGuid'] = $managedGuid
+            $baselineDirty = $true
+            $changes++
         }
     } else {
-        Write-Host "  No inference processes running."
+        if (Save-BaselineKeyOnce -Baseline $baseline -PathSegments @('power', 'managedServerSchemeGuid') -Value $managedGuid) { $baselineDirty = $true }
     }
-    
-    exit 0
-}
 
-# --- Apply Mode ---
-if (-not $Apply) {
-    Write-Host "No action specified. Use -Apply to make changes or -StatusOnly to view current settings." -ForegroundColor Yellow
-    exit 0
-}
+    $acSettings = @(
+        @{ Sub = 'SUB_SLEEP';      Set = 'STANDBYIDLE';   Val = '0';                                Label = 'AC Standby Idle' },
+        @{ Sub = 'SUB_SLEEP';      Set = 'HIBERNATEIDLE'; Val = '0';                                Label = 'AC Hibernate Idle' },
+        @{ Sub = 'SUB_SLEEP';      Set = 'HYBRIDSLEEP';   Val = '0';                                Label = 'AC Hybrid Sleep' },
+        @{ Sub = 'SUB_DISK';       Set = 'DISKIDLE';      Val = '0';                                Label = 'AC Disk Spindown' },
+        @{ Sub = 'SUB_VIDEO';      Set = 'VIDEOIDLE';     Val = [string]$cfg['videoIdleSecAc'];     Label = 'AC Monitor Timeout' },
+        @{ Sub = 'SUB_PCIEXPRESS'; Set = 'ASPM';          Val = '0';                                Label = 'PCIe ASPM' },
+        @{ Sub = '2a737441-1930-4402-8d77-b2bebba308a3'; Set = '48e6b7a6-50f5-4782-a5d4-53f8827e2261'; Val = '0'; Label = 'USB Selective Suspend' },
+        @{ Sub = 'SUB_PROCESSOR';  Set = 'CPMINCORES';    Val = '100';                              Label = 'CPU Core Parking Min Cores' },
+        @{ Sub = 'SUB_PROCESSOR';  Set = 'CPMAXCORES';    Val = '100';                              Label = 'CPU Core Parking Max Cores' },
+        @{ Sub = 'SUB_PROCESSOR';  Set = 'PERFBOOSTMODE'; Val = '2';                                Label = 'CPU Perf Boost Mode' },
+        @{ Sub = 'SUB_PROCESSOR';  Set = 'PROCTHROTTLEMIN'; Val = [string]$cfg['cpuMinStateAcPct']; Label = 'CPU Min Processor State' },
+        @{ Sub = 'SUB_PROCESSOR';  Set = 'PROCTHROTTLEMAX'; Val = '100';                            Label = 'CPU Max Processor State' }
+    )
 
-Write-Host "Applying power optimizations..." -ForegroundColor Cyan
-Write-Host ""
-
-# --- Set Power Plan ---
-Write-Host "[1/6] Setting Power Plan..." -ForegroundColor Cyan
-
-$highPerfGuid = '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c'
-$ultimateGuid = 'e9a42b02-d5df-448d-aa00-03f14749eb61'
-
-# Check if Ultimate Performance is available
-$ultimateAvailable = powercfg /list | Select-String $ultimateGuid
-
-if ($ultimateAvailable) {
-    $targetGuid = $ultimateGuid
-    $planName = 'Ultimate Performance'
-} else {
-    $targetGuid = $highPerfGuid
-    $planName = 'High Performance'
-}
-
-if ($isAdmin) {
-    try {
-        powercfg /setactive $targetGuid 2>&1 | Out-Null
-        Write-Host "  [OK] Active plan: $planName" -ForegroundColor Green
-    } catch {
-        Write-Host "  [FAIL] Could not set power plan: $_" -ForegroundColor Red
+    foreach ($s in $acSettings) {
+        if ($simOnly) {
+            Write-Host "[DryRun] Would set $($s.Label) ($($s.Set)) = $($s.Val) on $managedPlanName" -ForegroundColor Cyan
+            $changes++
+            continue
+        }
+        $r = Invoke-PowerCfgChecked -Arguments @('/setacvalueindex', $managedGuid, $s.Sub, $s.Set, $s.Val)
+        if ($r.ExitCode -eq 0) {
+            $changes++
+        } else {
+            $warnings += "Optional power setting $($s.Label) ($($s.Set)) returned exit $($r.ExitCode)"
+        }
     }
-} else {
-    Write-Host "  [SKIP] Power plan change (requires admin)" -ForegroundColor Yellow
+
+    if ($simOnly) {
+        Write-Host "[DryRun] Would activate power scheme '$managedPlanName'" -ForegroundColor Cyan
+        $changes++
+    } else {
+        $act = Invoke-PowerCfgChecked -Arguments @('/setactive', $managedGuid)
+        if ($act.ExitCode -ne 0) {
+            $errors += "Failed to activate scheme ${managedGuid}: $($act.Output)"
+        } else {
+            $changes++
+        }
+    }
+
+    # Win32PrioritySeparation = 0x18 (Long, Fixed quantum, No foreground boost — optimal for background inference)
+    $targetPrioInt = [Convert]::ToInt32([string]$cfg['win32PrioritySeparationHex'], 16)
+    $existingProp = Get-ItemProperty -Path $priorityRegPath -Name 'Win32PrioritySeparation' -ErrorAction SilentlyContinue
+    $origPrioObj = [ordered]@{
+        existed = ($null -ne $existingProp)
+        value   = if ($null -ne $existingProp) { [int]$existingProp.Win32PrioritySeparation } else { $null }
+    }
+    if (Save-BaselineKeyOnce -Baseline $baseline -PathSegments @('win32PrioritySeparation') -Value $origPrioObj) { $baselineDirty = $true }
+
+    if ($simOnly) {
+        Write-Host "[DryRun] Would set Win32PrioritySeparation = $($cfg['win32PrioritySeparationHex']) ($targetPrioInt)" -ForegroundColor Cyan
+        $changes++
+    } else {
+        Set-ItemProperty -Path $priorityRegPath -Name 'Win32PrioritySeparation' -Value $targetPrioInt -Type DWord -Force
+        $changes++
+    }
 }
 
-# --- Disable AC Sleep ---
-Write-Host "[2/6] Disabling AC Sleep..." -ForegroundColor Cyan
-Set-PowerSetting -SchemeGuid $targetGuid -SubGroup 'SUB_SLEEP' -Setting 'STANDBYIDLE' -ValueAC '0'
-
-# --- Disable Hibernate ---
-Write-Host "[3/6] Disabling Hibernate..." -ForegroundColor Cyan
-Set-PowerSetting -SchemeGuid $targetGuid -SubGroup 'SUB_SLEEP' -Setting 'HIBERNATEIDLE' -ValueAC '0'
-
-# --- Disable Disk Spindown ---
-Write-Host "[4/6] Disabling Disk Spindown..." -ForegroundColor Cyan
-Set-PowerSetting -SchemeGuid $targetGuid -SubGroup 'SUB_DISK' -Setting 'DISKIDLE' -ValueAC '0'
-
-# --- Disable Monitor Timeout ---
-Write-Host "[5/6] Disabling Monitor Timeout..." -ForegroundColor Cyan
-Set-PowerSetting -SchemeGuid $targetGuid -SubGroup 'SUB_VIDEO' -Setting 'VIDEOIDLE' -ValueAC '0'
-
-# --- Disable PCIe Link State Power Management ---
-Write-Host "[6/6] Disabling PCIe Link State Power Management..." -ForegroundColor Cyan
-Set-PowerSetting -SchemeGuid $targetGuid -SubGroup 'SUB_PCIEXPRESS' -Setting 'ASPM' -ValueAC '0'
-
-# --- Disable USB Selective Suspend ---
-Write-Host "Disabling USB Selective Suspend..." -ForegroundColor Cyan
-Set-PowerSetting -SchemeGuid $targetGuid -SubGroup '2a737441-1930-4402-8d77-b2bebba308a3' -Setting '48e6b7a6-50f5-4782-a5d4-53f8827e2261' -ValueAC '0'
-
-# --- Boost Inference Priority ---
-if ($BoostInferencePriority) {
-    Write-Host ""
-    Write-Host "Boosting Inference Process Priority..." -ForegroundColor Cyan
-    
-    $inferenceProcs = Get-Process -Name 'llama-server', 'ollama' -ErrorAction SilentlyContinue
-    if ($inferenceProcs) {
-        foreach ($proc in $inferenceProcs) {
-            try {
-                $proc.PriorityClass = 'High'
-                Write-Host "  [OK] $($proc.Name) (PID: $($proc.Id)) -> High" -ForegroundColor Green
-            } catch {
-                Write-Host "  [FAIL] $($proc.Name) (PID: $($proc.Id)): $_" -ForegroundColor Red
+if ($Apply -or $BoostInferencePriority) {
+    $prioClass = [string]$cfg['inference']['priorityClass']
+    if ($prioClass -eq 'Realtime') { $prioClass = 'High' }
+    foreach ($pname in @($cfg['inference']['priorityProcesses'])) {
+        $procs = @(Get-Process -Name $pname -ErrorAction SilentlyContinue)
+        foreach ($proc in $procs) {
+            if ($simOnly) {
+                Write-Host "[DryRun] Would set $($proc.Name) (PID $($proc.Id)) PriorityClass = $prioClass" -ForegroundColor Cyan
+                $changes++
+            } else {
+                try {
+                    if ($proc.PriorityClass.ToString() -ne $prioClass) {
+                        $proc.PriorityClass = $prioClass
+                        $changes++
+                    }
+                } catch {
+                    $warnings += "Could not adjust priority for $($proc.Name) (PID $($proc.Id)): $_"
+                }
             }
         }
-    } else {
-        Write-Host "  No inference processes found." -ForegroundColor Yellow
     }
 }
 
-Write-Host ""
-Write-Host "=== Power Tune Complete ===" -ForegroundColor Cyan
+if ($Restore) {
+    if (-not $isAdmin -and -not $simOnly) {
+        $errors += 'Administrator privileges required to restore power and scheduler settings.'
+        return [ordered]@{ status = 'Failed'; changes = 0; errors = $errors; warnings = $warnings }
+    }
 
-if (-not $isAdmin) {
-    Write-Host ""
-    Write-Host "Note: Some system-wide power settings require Administrator privileges." -ForegroundColor Yellow
-    Write-Host "Run as Administrator for full effect." -ForegroundColor Yellow
+    $origGuid = $null
+    if ($baseline['power'] -is [System.Collections.IDictionary] -and $baseline['power'].Contains('originalSchemeGuid')) {
+        $origGuid = [string]$baseline['power']['originalSchemeGuid']
+    }
+    if ($origGuid) {
+        if ($simOnly) {
+            Write-Host "[DryRun] Would atomically restore original power scheme GUID $origGuid" -ForegroundColor Cyan
+            $changes++
+        } else {
+            $r = Invoke-PowerCfgChecked -Arguments @('/setactive', $origGuid)
+            if ($r.ExitCode -eq 0) { $changes++ } else { $errors += "Failed to reactivate original scheme ${origGuid}: $($r.Output)" }
+        }
+    } else {
+        $warnings += 'No originalSchemeGuid recorded in baseline; skipping power plan restore.'
+    }
+
+    if ($null -ne $baseline['win32PrioritySeparation']) {
+        $origPrio = $baseline['win32PrioritySeparation']
+        if ($simOnly) {
+            Write-Host "[DryRun] Would restore Win32PrioritySeparation (existed=$($origPrio['existed']), value=$($origPrio['value']))" -ForegroundColor Cyan
+            $changes++
+        } else {
+            if ([bool]$origPrio['existed']) {
+                Set-ItemProperty -Path $priorityRegPath -Name 'Win32PrioritySeparation' -Value ([int]$origPrio['value']) -Type DWord -Force
+            } else {
+                Remove-ItemProperty -Path $priorityRegPath -Name 'Win32PrioritySeparation' -ErrorAction SilentlyContinue
+            }
+            $changes++
+        }
+    }
+}
+
+if ($baselineDirty -and -not $simOnly) {
+    Write-BaselineSnapshot -StateDir $StateDir -Baseline $baseline
+}
+
+$status = if ($errors.Count -gt 0) { 'Failed' } elseif ($changes -gt 0) { 'Applied' } else { 'Unchanged' }
+return [ordered]@{
+    status   = $status
+    changes  = $changes
+    warnings = $warnings
+    errors   = $errors
 }
