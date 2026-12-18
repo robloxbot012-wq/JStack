@@ -1,6 +1,6 @@
 # JStack — Unified Local-First AI Stack
 
-> **Plain English (`/bro`):** Everything in your AI setup lives right here in **one clean repo**, split into **4 clear folders**:
+>
 > 1. **`server-mode/`** — Keeps your Windows Server PC fast, lean, and awake 24/7 (auto-closes bloat apps on startup, frees RAM, disables sleep/PCIe power-saving, opens LAN ports).
 > 2. **`local-aide/`** — Runs your 5-bot local `qwen4` AI engine on ServerPC, connects it to Cursor & Antigravity to save cloud tokens, displays the live 5-slot Windows Dashboard, and runs overnight LoRA training.
 > 3. **`skills/`, `rules/`, `agents/`, `prompt-translator/`** — All **66** AI skills (`/bro`, `/newproject`, `/grill-me`, `/poteto-mode`, `/arena`, etc.), rules, agents, and Prompt Translator v2 for Cursor & Antigravity.
