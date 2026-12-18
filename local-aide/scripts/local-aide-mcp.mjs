@@ -11,6 +11,7 @@ import {
   runLocalTestFixLoop,
 } from "./local-macros.mjs";
 import { applyTextPatches } from "./patch-utils.mjs";
+import { distill } from "./post-compress-hook.mjs";
 import {
   detectCallerPlatform,
   getCallerTag,
@@ -137,7 +138,7 @@ function recordLocalTool(mode, savedTokens, durationMs, inBytes, outBytes, summa
 }
 
 function defaultWorkspace() {
-  return process.env.WORKSPACE_FOLDER || process.env.CURSOR_WORKSPACE || process.cwd();
+  return process.env.WORKSPACE_FOLDER || process.env.CURSOR_WORKSPACE || process.env.CLAUDE_PROJECT_DIR || process.cwd();
 }
 
 function loadSwarmConfig() {
@@ -353,8 +354,26 @@ function send(msg) {
   process.stdout.write(JSON.stringify(msg) + "\n");
 }
 
+async function sendToolResult(id, toolName, text, isError = false, { noLlm = false } = {}) {
+  let finalText = String(text ?? "");
+  if (!isError && process.env.LOCAL_AIDE_DISABLE_POST_COMPRESS !== "1") {
+    if (Buffer.byteLength(finalText, "utf8") > 2048) {
+      try {
+        const d = await distill(finalText, {
+          toolName: String(toolName || "local_aide"),
+          thresholdBytes: 2048,
+          noLlm,
+          ignoreAutoCompacted: true,
+        });
+        if (d.compressed) finalText = d.text;
+      } catch {}
+    }
+  }
+  send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: finalText }], isError } });
+}
+
 function runPsJson(payloadObj) {
-  return runLocalAide({ callerPlatform: detectCallerPlatform(), ...payloadObj });
+  return runLocalAide({ callerPlatform: detectCallerPlatform(), noAutoCompact: true, ...payloadObj });
 }
 
 const TOOLS = [
@@ -379,6 +398,8 @@ const TOOLS = [
         text: { type: "string" },
         goal: { type: "string" },
         query: { type: "string" },
+        startLine: { type: "number" },
+        endLine: { type: "number" },
         maxLines: { type: "number" },
         maxFiles: { type: "number" },
         focus: { type: "string" },
@@ -593,7 +614,7 @@ rl.on("line", async (line) => {
         const savedTokens = Math.max(0, rawTokens - outTokens);
         const label = files.length === 1 ? `Outlined ${files[0].split(/[\\/]/).pop()}` : `Outlined ${files.length} files`;
         recordLocalTool("skeleton", savedTokens, performance.now() - t0, inBytes, Buffer.byteLength(text, "utf8"), label);
-        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError: false } });
+        await sendToolResult(id, name, text, false, { noLlm: true });
         return;
       }
 
@@ -604,7 +625,7 @@ rl.on("line", async (line) => {
         const outTokens = countBpeTokens(text);
         const label = `Mapped ${dir.split(/[\\/]/).filter(Boolean).pop() || dir}`;
         recordLocalTool("repomap", outTokens, performance.now() - t0, Buffer.byteLength(dir, "utf8"), Buffer.byteLength(text, "utf8"), label);
-        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError: false } });
+        await sendToolResult(id, name, text, false, { noLlm: true });
         return;
       }
 
@@ -616,7 +637,7 @@ rl.on("line", async (line) => {
         });
         const { isError, text } = normalizeMacroResult(rawRes);
         if (!isError) touchLocalSessionFiles(true);
-        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError } });
+        await sendToolResult(id, name, text, isError);
         return;
       }
 
@@ -643,7 +664,7 @@ rl.on("line", async (line) => {
         });
         const { isError, text } = normalizeMacroResult(rawRes);
         if (!isError) touchLocalSessionFiles(true);
-        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError } });
+        await sendToolResult(id, name, text, isError);
         return;
       }
 
@@ -654,7 +675,7 @@ rl.on("line", async (line) => {
         });
         const { isError, text } = normalizeMacroResult(rawRes);
         if (!isError) touchLocalSessionFiles(true);
-        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError } });
+        await sendToolResult(id, name, text, isError);
         return;
       }
 
@@ -667,7 +688,7 @@ rl.on("line", async (line) => {
         });
         const { isError, text } = normalizeMacroResult(rawRes);
         if (!isError) touchLocalSessionFiles(true);
-        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError } });
+        await sendToolResult(id, name, text, isError);
         return;
       }
 
@@ -883,7 +904,7 @@ rl.on("line", async (line) => {
             writeFileSync(LAST_CALL_FILE, now, "utf8");
           } catch {}
         }
-        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: results.join("\n\n") }], isError: false } });
+        await sendToolResult(id, name, results.join("\n\n"), false);
         return;
       }
 
@@ -903,7 +924,7 @@ rl.on("line", async (line) => {
         if (action === "status") {
           const st = runGit(["status", "--short"]);
           const head = runGit(["log", "-n", "3", "--oneline"]);
-          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `STATUS:\n${st || "(clean)"}\n\nRECENT:\n${head}` }], isError: false } });
+          await sendToolResult(id, name, `STATUS:\n${st || "(clean)"}\n\nRECENT:\n${head}`, false, { noLlm: true });
           return;
         }
 
@@ -966,7 +987,7 @@ rl.on("line", async (line) => {
         const head = runGit(["log", "-n", "1", "--oneline"]);
         outLines.push(`HEAD: ${head}`);
         touchLocalSessionFiles(usedLlm);
-        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: outLines.filter(Boolean).join("\n") }], isError: false } });
+        await sendToolResult(id, name, outLines.filter(Boolean).join("\n"), false, { noLlm: true });
         return;
       }
 
@@ -984,16 +1005,45 @@ rl.on("line", async (line) => {
         }
         const query = String(a.query ?? "").trim();
         const maxLines = Math.max(20, Math.min(400, Number(a.maxLines || 150)));
+        const reqStart = Number(a.startLine || 0);
+        const reqEnd = Number(a.endLine || 0);
+        const hasRange = (Number.isFinite(reqStart) && reqStart > 0) || (Number.isFinite(reqEnd) && reqEnd > 0);
         let totalLines = 0;
         let totalBytes = 0;
         let rawTokens = 0;
+
+        if (hasRange && !query) {
+          const rangeBlocks = [];
+          for (const f of files) {
+            const st = statSync(f);
+            totalBytes += st.size;
+            const content = readFileSync(f, "utf8");
+            const lines = content ? content.replace(/\r?\n$/, "").split(/\r?\n/) : [];
+            rawTokens += countBpeTokens(content);
+            const s = Math.max(1, Math.min(lines.length, Math.floor(reqStart || 1)));
+            const e = reqEnd > 0
+              ? Math.min(lines.length, Math.max(s, Math.floor(reqEnd)))
+              : Math.min(lines.length, s + maxLines - 1);
+            const slice = lines.slice(s - 1, e);
+            const numbered = slice.map((l, idx) => `${s + idx}: ${l}`).join("\n");
+            rangeBlocks.push(`=== FILE: ${f} (lines ${s}-${e} of ${lines.length}) ===\n${numbered}`);
+          }
+          const outText = rangeBlocks.join("\n\n");
+          const outTokens = countBpeTokens(outText);
+          const savedTokens = Math.max(0, rawTokens - outTokens);
+          touchLocalSessionFiles(false);
+          recordLocalTool("read-smart", savedTokens, performance.now() - t0, totalBytes, Buffer.byteLength(outText, "utf8"), `Range read: ${files.map((f) => basename(f)).join(", ")}`);
+          await sendToolResult(id, name, outText, false, { noLlm: true });
+          return;
+        }
+
         const smallBlocks = [];
         for (const f of files) {
           const st = statSync(f);
           totalBytes += st.size;
           if (st.size <= 256 * 1024) {
             const content = readFileSync(f, "utf8");
-            const lines = content.split(/\r?\n/);
+            const lines = content ? content.replace(/\r?\n$/, "").split(/\r?\n/) : [];
             totalLines += lines.length;
             rawTokens += countBpeTokens(content);
             if (!query && totalLines <= maxLines) {
@@ -1008,7 +1058,7 @@ rl.on("line", async (line) => {
           const outText = smallBlocks.join("\n\n");
           touchLocalSessionFiles(false);
           recordLocalTool("read-smart", 0, performance.now() - t0, totalBytes, Buffer.byteLength(outText, "utf8"), `Instant read: ${files.map((f) => basename(f)).join(", ")}`);
-          send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: outText }], isError: false } });
+          await sendToolResult(id, name, outText, false, { noLlm: true });
           return;
         }
         if (!query) {
@@ -1017,14 +1067,13 @@ rl.on("line", async (line) => {
           const savedTokens = Math.max(0, rawTokens - outTokens);
           touchLocalSessionFiles(false);
           recordLocalTool("read-smart", savedTokens, performance.now() - t0, totalBytes, Buffer.byteLength(skelText, "utf8"), `Smart skeleton: ${files.map((f) => basename(f)).join(", ")}`);
-          send({
-            jsonrpc: "2.0",
+          await sendToolResult(
             id,
-            result: {
-              content: [{ type: "text", text: `${skelText}\n\n[Tip: Pass query="..." to local_analyze(mode="read_smart") to extract specific logic via qwen4, or use read_file with StartLine/EndLine.]` }],
-              isError: false,
-            },
-          });
+            name,
+            `${skelText}\n\n[Tip: Pass query="..." or startLine/endLine to local_analyze(mode="read_smart") to extract specific logic via qwen4, or use read_file with StartLine/EndLine.]`,
+            false,
+            { noLlm: true }
+          );
           return;
         }
         const disabled = await getLocalAiDisabledReason();
@@ -1032,16 +1081,17 @@ rl.on("line", async (line) => {
           send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `Local AI disabled (${disabled}). Proceed directly on the cloud model.` }], isError: true } });
           return;
         }
+        const rangeHint = hasRange ? ` (focus on lines ${Math.max(1, Math.floor(reqStart || 1))}-${reqEnd > 0 ? Math.floor(reqEnd) : "end"})` : "";
         const { isError, text } = await runPsJson({
           modeOverride: "files",
           files,
           systemPrompt:
             "You are a precise code extractor. Answer the query concisely using ONLY facts from the provided files, citing exact file paths and approximate line numbers / symbol names. Keep output compact.",
-          prompt: `Query: ${query}`,
+          prompt: `Query${rangeHint}: ${query}`,
           summaryOverride: `Smart read (${files.map((f) => basename(f)).join(", ")}): ${query.slice(0, 45)}`,
         });
         if (!isError) touchLocalSessionFiles(true);
-        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError } });
+        await sendToolResult(id, name, text, isError);
         return;
       }
 
@@ -1095,7 +1145,7 @@ rl.on("line", async (line) => {
         const byteCount = Buffer.byteLength(finalBody, "utf8");
         const skel = extractSkeleton(targetPath, 40);
         const manifest = `WROTE: ${targetPath} (${lineCount} lines, ${byteCount} bytes)\n${skel}`;
-        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: manifest }], isError: false } });
+        await sendToolResult(id, name, manifest, false, { noLlm: true });
         return;
       }
 
@@ -1175,7 +1225,7 @@ rl.on("line", async (line) => {
         const diff = buildCompactDiffSummary(original, working, 24);
         const summaryLine = String(parsed?.summary || `Applied ${edits.length} edit(s)`).trim();
         const out = `EDITED: ${targetPath} (${edits.length} edit(s), +${diff.addedCount}/-${diff.removedCount} lines near L${diff.startLine})\nSummary: ${summaryLine}\n${diff.preview}`;
-        send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: out }], isError: false } });
+        await sendToolResult(id, name, out, false, { noLlm: true });
         return;
       }
 
@@ -1247,7 +1297,7 @@ rl.on("line", async (line) => {
       }
 
       const { isError, text } = await runPsJson(psPayload);
-      send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError } });
+      await sendToolResult(id, name, text, isError);
     } catch (err) {
       send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: err?.message || "internal error" }], isError: true } });
     }

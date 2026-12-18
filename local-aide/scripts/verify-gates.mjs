@@ -1,6 +1,28 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+
+function loadJstackLocal() {
+  try {
+    const p = resolve(__dirname, "..", "..", "jstack.local.json");
+    if (existsSync(p)) return JSON.parse(readFileSync(p, "utf8"));
+  } catch {}
+  return null;
+}
+
+const LOCAL_CFG = loadJstackLocal();
+const TAILSCALE_HOST = String(process.env.LOCAL_AIDE_TAILSCALE_HOST || LOCAL_CFG?.localAide?.tailscaleHost || "").trim();
+const SSH_KEY = String(LOCAL_CFG?.localAide?.sshKey || "C:/Users/Jaydon/.ssh/id_ed25519_serverpc").replace(/\\/g, "/");
+const SSH_HOST = TAILSCALE_HOST || "192.168.137.1";
+const STATS_HOSTS = [
+  ...new Set([
+    ...(Array.isArray(LOCAL_CFG?.localAide?.lanHosts) ? LOCAL_CFG.localAide.lanHosts : ["127.0.0.1", "192.168.137.1", "192.168.1.29"]),
+    ...(TAILSCALE_HOST ? [TAILSCALE_HOST] : []),
+  ]),
+];
 
 const SSH_ARGS = [
   "-o",
@@ -8,8 +30,8 @@ const SSH_ARGS = [
   "-o",
   "ConnectTimeout=5",
   "-i",
-  "C:/Users/Jaydon/.ssh/id_ed25519_serverpc",
-  "Jaydon@192.168.137.1",
+  SSH_KEY,
+  `Jaydon@${SSH_HOST}`,
 ];
 
 function sshPs(script) {
@@ -25,7 +47,7 @@ function assert(cond, msg) {
 }
 
 async function fetchStats() {
-  for (const host of ["127.0.0.1", "192.168.137.1", "192.168.1.29"]) {
+  for (const host of STATS_HOSTS) {
     try {
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 2000);

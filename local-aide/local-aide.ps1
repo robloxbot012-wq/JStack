@@ -38,6 +38,11 @@ $UserConfigPath = Join-Path $PSScriptRoot 'config.json'
 if (Test-Path -LiteralPath $UserConfigPath) {
     try { $UserConfig = Get-Content -LiteralPath $UserConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $UserConfig = $null }
 }
+$JStackLocalConfig = $null
+$JStackLocalConfigPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'jstack.local.json'
+if (Test-Path -LiteralPath $JStackLocalConfigPath) {
+    try { $JStackLocalConfig = Get-Content -LiteralPath $JStackLocalConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $JStackLocalConfig = $null }
+}
 
 $Port = if ($UserConfig -and $UserConfig.ollamaPort) { [int]$UserConfig.ollamaPort } else { 11434 }
 $Model = if ($env:LOCAL_AIDE_MODEL) { $env:LOCAL_AIDE_MODEL } elseif ($UserConfig -and $UserConfig.model) { [string]$UserConfig.model } else { 'qwen4-35b-a3b:iq4xs' }
@@ -159,7 +164,15 @@ function Get-TrainingActiveReason {
     } catch { }
     $probeHosts = @()
     if ($HostAddr -ne 'offline') { $probeHosts += $HostAddr }
-    foreach ($candHost in @('192.168.137.1', '192.168.1.29')) {
+    $candList = @('192.168.137.1', '192.168.1.29')
+    if ($UserConfig -and $UserConfig.hosts) {
+        foreach ($uh in $UserConfig.hosts) { if ($uh -and $uh -ne '127.0.0.1' -and $candList -notcontains $uh) { $candList += [string]$uh } }
+    }
+    if ($JStackLocalConfig -and $JStackLocalConfig.localAide -and $JStackLocalConfig.localAide.tailscaleHost) {
+        $tsHost = [string]$JStackLocalConfig.localAide.tailscaleHost
+        if ($tsHost -and $candList -notcontains $tsHost) { $candList += $tsHost }
+    }
+    foreach ($candHost in $candList) {
         if ($probeHosts -notcontains $candHost) { $probeHosts += $candHost }
     }
     foreach ($ph in $probeHosts) {

@@ -117,6 +117,8 @@ function classifyClientHint(raw = "") {
   if (v === "antigravity" || v === "agy" || v === "gemini" || v.includes("antigravity") || v.includes("gemini")) return "antigravity";
   if (v === "grok" || v === "grok-build" || v === "grok_build" || v === "grokbuild" || v.includes("grok") || v.includes("xai")) return "grok";
   if (v === "cursor" || v.includes("cursor")) return "cursor";
+  if (v === "claude" || v === "claude-code" || v === "claudecode" || v.includes("claude")) return "claude";
+  if (v === "codex" || v === "codex-cli" || v.includes("codex")) return "codex";
   if (v === "cli" || v === "terminal" || v === "shell") return "cli";
   return "";
 }
@@ -128,8 +130,11 @@ export function detectCallerPlatform(explicitPlatform = "") {
   const argv = Array.isArray(process.argv) ? process.argv : [];
   for (let i = 0; i < argv.length; i++) {
     const arg = String(argv[i] || "");
-    if (arg === "--platform" && argv[i + 1]) {
+    if ((arg === "--host" || arg === "--platform") && argv[i + 1]) {
       const v = classifyClientHint(argv[i + 1]);
+      if (v) return v;
+    } else if (arg.startsWith("--host=")) {
+      const v = classifyClientHint(arg.slice("--host=".length));
       if (v) return v;
     } else if (arg.startsWith("--platform=")) {
       const v = classifyClientHint(arg.slice("--platform=".length));
@@ -175,6 +180,22 @@ export function detectCallerPlatform(explicitPlatform = "") {
     return "cursor";
   }
 
+  if (
+    process.env.CLAUDECODE ||
+    process.env.CLAUDE_PROJECT_DIR ||
+    process.env.CLAUDE_CODE_ENTRYPOINT
+  ) {
+    return "claude";
+  }
+
+  if (
+    process.env.CODEX_HOME ||
+    process.env.CODEX_THREAD_ID ||
+    process.env.CODEX_CI
+  ) {
+    return "codex";
+  }
+
   return "cli";
 }
 
@@ -183,6 +204,8 @@ export function getCallerTag(explicitPlatform = "") {
   if (p === "antigravity") return "gemini";
   if (p === "grok") return "grok";
   if (p === "cursor") return "cursor";
+  if (p === "claude") return "claude";
+  if (p === "codex") return "codex";
   return "cli";
 }
 
