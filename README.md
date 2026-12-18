@@ -3,7 +3,7 @@
 >
 > 1. **`server-mode/`** — Keeps your Windows Server PC fast, lean, and awake 24/7 (auto-closes bloat apps on startup, frees RAM, disables sleep/PCIe power-saving, opens LAN ports).
 > 2. **`local-aide/`** — Runs your 5-bot local `qwen4` AI engine on ServerPC, connects it to Cursor & Antigravity to save cloud tokens, displays the live 5-slot Windows Dashboard, and runs overnight LoRA training.
-> 3. **`skills/`, `rules/`, `agents/`, `prompt-translator/`** — All **66** AI skills (`/bro`, `/newproject`, `/grill-me`, `/poteto-mode`, `/arena`, etc.), rules, agents, and Prompt Translator v2 for Cursor & Antigravity.
+> 3. **`skills/`, `rules/`, `agents/`, `prompt-translator/`** — All **67** AI skills (`/bro`, `/newproject`, `/grill-me`, `/persistent`, `/poteto-mode`, `/arena`, etc.), rules, agents, and Prompt Translator v2 for Cursor & Antigravity.
 > 4. **`graphify/`** — Builds an instant AST map of any codebase so AI reads way fewer files.
 
 ---
@@ -18,7 +18,7 @@ JStack/
 │   ├── scripts/          #   local-aide-mcp.mjs, local-agent-runner.mjs, hooks, cloud-gateway.mjs, doctor.mjs
 │   ├── monitor/          #   Native Windows WPF 5-slot Dashboard (LocalAideMonitor)
 │   └── training-staging/ #   Nightly quiet-hours Qwen4 LoRA training & eval pipeline
-├── skills/               # Block 3: 66 unified skills for Cursor & Antigravity
+├── skills/               # Block 3: 67 unified skills for Cursor & Antigravity
 ├── rules/                #   Always-on rules (dual-output-bro, local-aide 5-slot, prompt-translator)
 ├── agents/               #   Subagent definitions (local-worker 1..5, poteto-agent, comment-sicko)
 ├── prompt-translator/    #   Native Prompt Translator v2 (src/, eval/, test/)
