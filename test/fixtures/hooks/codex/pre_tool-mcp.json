@@ -1,0 +1,15 @@
+{
+  "session_id": "fixture-codex-0001",
+  "turn_id": "fixture-turn-0001",
+  "transcript_path": null,
+  "cwd": "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack",
+  "hook_event_name": "PreToolUse",
+  "model": "fixture-model",
+  "permission_mode": "default",
+  "tool_name": "mcp__local-aide__local_analyze",
+  "tool_use_id": "call_fixture4",
+  "tool_input": {
+    "mode": "prompt",
+    "prompt": "summarize hosts.json"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "conversation_id": "fixture-cursor-0001",
+  "generation_id": "fixture-gen-0001",
+  "model": "fixture-model",
+  "hook_event_name": "beforeSubmitPrompt",
+  "cursor_version": "fixture",
+  "workspace_roots": [
+    "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack"
+  ],
+  "cwd": "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack",
+  "prompt": "make the read guard also cover view_file and add a test for it",
+  "attachments": []
+}

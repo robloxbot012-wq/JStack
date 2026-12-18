@@ -1,0 +1,16 @@
+{
+  "conversation_id": "fixture-cursor-0001",
+  "generation_id": "fixture-gen-0001",
+  "model": "fixture-model",
+  "hook_event_name": "preToolUse",
+  "cursor_version": "fixture",
+  "workspace_roots": [
+    "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack"
+  ],
+  "cwd": "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack",
+  "tool_name": "Read",
+  "tool_use_id": "fixture-tool-1",
+  "tool_input": {
+    "target_file": "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack\\local-aide\\scripts\\hook-common.mjs"
+  }
+}

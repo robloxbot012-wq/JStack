@@ -1,0 +1,262 @@
+{
+  "hosts": [
+    {
+      "id": "antigravity",
+      "dest": {
+        "skills": "{home}/config/plugins/jstack/skills",
+        "agents": "{home}/config/plugins/jstack/agents",
+        "agentFormat": "md",
+        "rules": { "kind": "dir-md", "path": "{home}/config/plugins/jstack/rules" },
+        "mcp": { "kind": "json", "path": "{home}/config/plugins/jstack/mcp_config.json", "pointer": "/mcpServers" },
+        "hooks": { "kind": "antigravity-plugin", "path": "{home}/config/plugins/jstack/hooks.json" }
+      },
+      "events": {
+        "session_start": "SessionStart",
+        "turn_start": "PreInvocation",
+        "pre_tool": "PreToolUse",
+        "post_tool": "PostToolUse",
+        "subagent_start": null,
+        "file_edit": null
+      },
+      "tools": {
+        "mcpPrefix": "mcp_jstack_local-aide_",
+        "read": ["read_file", "view_file"],
+        "edit": ["write_file", "edit_file", "replace_file_content", "multi_replace_file_content", "write_to_file"],
+        "shell": ["run_command"],
+        "grep": ["grep_search"],
+        "glob": ["find_by_name"],
+        "subagent": ["swarm"],
+        "mcp_any": ["mcp_.*"],
+        "mcp_local": ["mcp_.*local_.*"],
+        "mcp_local_execute": ["mcp_.*local_execute.*"],
+        "mcp_local_analyze": ["mcp_.*local_analyze.*"],
+        "mcp_local_agent": ["mcp_.*local_agent.*"]
+      },
+      "placeholders": {
+        "ASK_TOOL": { "value": "ask_question", "fallback": "ask in plain text and stop", "verified": true },
+        "TODO_TOOL": { "value": "update_steps", "fallback": "keep a markdown checklist in your reply", "verified": true },
+        "SUBAGENT_TOOL": { "value": "invoke_subagent", "fallback": "use local_agent or run the work sequentially", "verified": true },
+        "FOCUS_TOOL": { "value": "update_focus", "fallback": "skip focus updates", "verified": true },
+        "BG_FLAG": { "value": null, "fallback": "subagents already run in the background", "verified": true }
+      },
+      "env": { "LOCAL_AIDE_PLATFORM": "antigravity", "LOCAL_AIDE_STATE_DIR": "{localAide.stateDir}" },
+      "features": {
+        "local_aide_mcp": { "fidelity": "identical", "via": "plugins/jstack/mcp_config.json (eager)", "source": "reference host", "verified": true },
+        "skills": { "fidelity": "identical", "via": "plugins/jstack/skills", "source": "reference host", "verified": true },
+        "rules": { "fidelity": "identical", "via": "plugins/jstack/rules/*.md", "source": "reference host", "verified": true },
+        "agents": { "fidelity": "identical", "via": "plugins/jstack/agents", "source": "reference host", "verified": true },
+        "ask_ui": { "fidelity": "identical", "via": "ask_question", "source": "reference host", "verified": true },
+        "todo_ui": { "fidelity": "identical", "via": "update_steps", "source": "reference host", "verified": true },
+        "subagents": { "fidelity": "identical", "via": "invoke_subagent", "source": "reference host", "verified": true },
+        "prompt_translator": { "fidelity": "identical", "via": "PreInvocation hook-antigravity.mjs", "source": "reference host", "verified": true },
+        "graphify_seed": { "fidelity": "identical", "via": "SessionStart hook_fastpath.py", "source": "reference host", "verified": true },
+        "graphify_delta": { "fidelity": "identical", "via": "PreInvocation hook_fastpath.py", "source": "reference host", "verified": true },
+        "guards": { "fidelity": "identical", "via": "PreToolUse deny / overwrite", "source": "reference host", "verified": true },
+        "compression_shell": { "fidelity": "identical", "via": "PostToolUse overwriteResult", "source": "reference host", "verified": true },
+        "compression_read": { "fidelity": "identical", "via": "PostToolUse overwriteResult", "source": "reference host", "verified": true },
+        "compression_mcp": { "fidelity": "identical", "via": "PostToolUse overwriteResult", "source": "reference host", "verified": true },
+        "call_tracking": { "fidelity": "identical", "via": "PostToolUse track-local-call.mjs", "source": "reference host", "verified": true },
+        "optout": { "fidelity": "identical", "via": "guards read lastUserInput from the tool payload", "source": "reference host", "verified": true },
+        "mcp_tool_prefix": { "fidelity": "identical", "via": "mcp_jstack_local-aide_ after cutover (today mcp_migrated-settings_local-aide_)", "source": "inferred from plugin naming", "verified": false }
+      }
+    },
+    {
+      "id": "cursor",
+      "dest": {
+        "skills": "{home}/skills",
+        "agents": "{home}/agents",
+        "agentFormat": "md",
+        "rules": { "kind": "dir-mdc", "path": "{home}/rules" },
+        "mcp": { "kind": "json", "path": "{home}/mcp.json", "pointer": "/mcpServers" },
+        "hooks": { "kind": "cursor", "path": "{home}/hooks.json" }
+      },
+      "events": {
+        "session_start": "sessionStart",
+        "turn_start": "beforeSubmitPrompt",
+        "pre_tool": "preToolUse",
+        "post_tool": "postToolUse",
+        "subagent_start": "subagentStart",
+        "file_edit": "afterFileEdit"
+      },
+      "tools": {
+        "mcpPrefix": "",
+        "read": ["Read"],
+        "edit": ["Write", "StrReplace", "Edit", "EditNotebook"],
+        "shell": ["Shell"],
+        "grep": ["Grep"],
+        "glob": ["Glob"],
+        "subagent": ["Task"],
+        "mcp_any": ["CallMcpTool", "MCP.*", "mcp_.*", "local_.*"],
+        "mcp_local": ["local_.*", "mcp_.*local_.*"],
+        "mcp_local_execute": ["local_execute", "mcp_.*local_execute.*"],
+        "mcp_local_analyze": ["local_analyze", "mcp_.*local_analyze.*"],
+        "mcp_local_agent": ["local_agent", "mcp_.*local_agent.*"]
+      },
+      "placeholders": {
+        "ASK_TOOL": { "value": "AskQuestion", "fallback": "ask in plain text and stop", "verified": false },
+        "TODO_TOOL": { "value": "TodoWrite", "fallback": "keep a markdown checklist in your reply", "verified": false },
+        "SUBAGENT_TOOL": { "value": "Task", "fallback": "use local_agent or run the work sequentially", "verified": true },
+        "FOCUS_TOOL": { "value": null, "fallback": "skip focus updates", "verified": true },
+        "BG_FLAG": { "value": "run_in_background: true", "fallback": "run subagents one at a time", "verified": false }
+      },
+      "env": { "LOCAL_AIDE_PLATFORM": "cursor", "LOCAL_AIDE_STATE_DIR": "{localAide.stateDir}" },
+      "features": {
+        "local_aide_mcp": { "fidelity": "identical", "via": "~/.cursor/mcp.json", "source": "live config + stdio handshake 2026-12-18", "verified": true },
+        "skills": { "fidelity": "identical", "via": "~/.cursor/skills (copies)", "source": "live config (68 skills)", "verified": true },
+        "rules": { "fidelity": "identical", "via": "~/.cursor/rules/*.mdc alwaysApply", "source": "live config", "verified": true },
+        "agents": { "fidelity": "identical", "via": "~/.cursor/agents", "source": "live config", "verified": true },
+        "ask_ui": { "fidelity": "close", "via": "AskQuestion", "source": "pstack skill wording", "verified": false },
+        "todo_ui": { "fidelity": "close", "via": "TodoWrite", "source": "pstack skill wording", "verified": false },
+        "subagents": { "fidelity": "close", "via": "Task (+ subagentStart guard)", "source": "hook-blocks.jsonl shows Task guarded", "verified": true },
+        "prompt_translator": { "fidelity": "close", "via": "beforeSubmitPrompt stash -> turn_context MCP tool", "source": "plan U5; Cursor cannot rewrite prompts", "verified": false },
+        "graphify_seed": { "fidelity": "identical", "via": "sessionStart additional_context", "source": "live config", "verified": true },
+        "graphify_delta": { "fidelity": "close", "via": "turn_context MCP tool", "source": "plan U5", "verified": false },
+        "guards": { "fidelity": "close", "via": "preToolUse deny; rewrite via updated_input", "source": "deny observed in hook-blocks.jsonl; updated_input undocumented here", "verified": false },
+        "compression_shell": { "fidelity": "close", "via": "preToolUse updated_input -> hooks/jexec.mjs (fallback deny + run_triage)", "source": "plan U3/U8", "verified": false },
+        "compression_read": { "fidelity": "close", "via": "preToolUse Read clamp via updated_input (fallback deny + read_smart)", "source": "plan U3/U8", "verified": false },
+        "compression_mcp": { "fidelity": "close", "via": "MCP self-compress; updated_mcp_tool_output", "source": "plan U6", "verified": false },
+        "call_tracking": { "fidelity": "identical", "via": "postToolUse track-local-call.mjs", "source": "live config", "verified": true },
+        "optout": { "fidelity": "identical", "via": "beforeSubmitPrompt guard-read-hook --mode optout", "source": "live config", "verified": true },
+        "mcp_tool_prefix": { "fidelity": "close", "via": "MCP tool_name format in hook payloads (bare, MCP:, or mcp_ prefixed)", "source": "not observed", "verified": false }
+      }
+    },
+    {
+      "id": "claude",
+      "dest": {
+        "skills": "{home}/skills",
+        "agents": "{home}/agents",
+        "agentFormat": "md",
+        "rules": { "kind": "block", "path": "{home}/CLAUDE.md" },
+        "mcp": { "kind": "json", "path": "{home}/../.claude.json", "pointer": "/mcpServers" },
+        "hooks": { "kind": "claude-settings", "path": "{home}/settings.json" }
+      },
+      "events": {
+        "session_start": "SessionStart",
+        "turn_start": "UserPromptSubmit",
+        "pre_tool": "PreToolUse",
+        "post_tool": "PostToolUse",
+        "subagent_start": null,
+        "file_edit": null
+      },
+      "tools": {
+        "mcpPrefix": "mcp__local-aide__",
+        "read": ["Read"],
+        "edit": ["Write", "Edit", "MultiEdit", "NotebookEdit"],
+        "shell": ["Bash"],
+        "grep": ["Grep"],
+        "glob": ["Glob"],
+        "subagent": ["Task", "Agent"],
+        "mcp_any": ["mcp__.*"],
+        "mcp_local": ["mcp__local-aide__.*"],
+        "mcp_local_execute": ["mcp__local-aide__local_execute"],
+        "mcp_local_analyze": ["mcp__local-aide__local_analyze"],
+        "mcp_local_agent": ["mcp__local-aide__local_agent"]
+      },
+      "placeholders": {
+        "ASK_TOOL": { "value": "AskUserQuestion", "fallback": "ask in plain text and stop", "verified": true },
+        "TODO_TOOL": { "value": "TodoWrite", "fallback": "keep a markdown checklist in your reply", "verified": true },
+        "SUBAGENT_TOOL": { "value": "Task", "fallback": "use local_agent or run the work sequentially", "verified": false },
+        "FOCUS_TOOL": { "value": null, "fallback": "skip focus updates", "verified": true },
+        "BG_FLAG": { "value": "run_in_background: true", "fallback": "run subagents one at a time", "verified": false }
+      },
+      "env": { "LOCAL_AIDE_PLATFORM": "claude", "LOCAL_AIDE_STATE_DIR": "{localAide.stateDir}" },
+      "features": {
+        "local_aide_mcp": { "fidelity": "identical", "via": "~/.claude.json mcpServers", "source": "Claude Code docs", "verified": true },
+        "skills": { "fidelity": "identical", "via": "~/.claude/skills", "source": "Claude Code docs", "verified": true },
+        "rules": { "fidelity": "identical", "via": "~/.claude/CLAUDE.md jstack block", "source": "Claude Code docs", "verified": true },
+        "agents": { "fidelity": "identical", "via": "~/.claude/agents", "source": "Claude Code docs", "verified": true },
+        "ask_ui": { "fidelity": "close", "via": "AskUserQuestion", "source": "Claude Code docs", "verified": true },
+        "todo_ui": { "fidelity": "close", "via": "TodoWrite", "source": "Claude Code docs", "verified": true },
+        "subagents": { "fidelity": "close", "via": "Task/Agent (matcher Task|Agent)", "source": "plan fact-check", "verified": false },
+        "prompt_translator": { "fidelity": "close", "via": "UserPromptSubmit hookSpecificOutput.additionalContext", "source": "Claude Code docs; adapter in U5", "verified": false },
+        "graphify_seed": { "fidelity": "identical", "via": "SessionStart additionalContext", "source": "Claude Code docs; adapter in U4", "verified": false },
+        "graphify_delta": { "fidelity": "close", "via": "UserPromptSubmit additionalContext", "source": "Claude Code docs; adapter in U4", "verified": false },
+        "guards": { "fidelity": "close", "via": "PreToolUse permissionDecision deny / updatedInput", "source": "Claude Code docs; dialect in U3", "verified": false },
+        "compression_shell": { "fidelity": "close", "via": "PreToolUse updatedInput -> hooks/jexec.mjs; updatedToolOutput for built-ins", "source": "updatedToolOutput for built-ins unconfirmed", "verified": false },
+        "compression_read": { "fidelity": "close", "via": "updatedToolOutput for built-ins", "source": "unconfirmed", "verified": false },
+        "compression_mcp": { "fidelity": "identical", "via": "PostToolUse updatedMCPToolOutput + MCP self-compress", "source": "Claude Code docs", "verified": false },
+        "call_tracking": { "fidelity": "identical", "via": "PostToolUse track-local-call.mjs", "source": "dialect in U3", "verified": false },
+        "optout": { "fidelity": "identical", "via": "UserPromptSubmit guard-read-hook --mode optout", "source": "dialect in U3", "verified": false },
+        "mcp_tool_prefix": { "fidelity": "identical", "via": "mcp__local-aide__<tool>", "source": "Claude Code docs", "verified": true }
+      }
+    },
+    {
+      "id": "codex",
+      "dest": {
+        "skills": "{home}/../.agents/skills",
+        "agents": "{home}/agents",
+        "agentFormat": "toml",
+        "rules": { "kind": "block", "path": "{home}/AGENTS.md" },
+        "mcp": { "kind": "toml-block", "path": "{home}/config.toml", "pointer": "mcp_servers.local-aide" },
+        "hooks": { "kind": "codex", "path": "{home}/hooks.json" }
+      },
+      "events": {
+        "session_start": "SessionStart",
+        "turn_start": "UserPromptSubmit",
+        "pre_tool": "PreToolUse",
+        "post_tool": "PostToolUse",
+        "subagent_start": null,
+        "file_edit": null
+      },
+      "tools": {
+        "mcpPrefix": "mcp__local-aide__",
+        "read": [],
+        "edit": ["apply_patch"],
+        "shell": ["Bash"],
+        "grep": [],
+        "glob": [],
+        "subagent": [],
+        "mcp_any": ["mcp__.*"],
+        "mcp_local": ["mcp__local-aide__.*"],
+        "mcp_local_execute": ["mcp__local-aide__local_execute"],
+        "mcp_local_analyze": ["mcp__local-aide__local_analyze"],
+        "mcp_local_agent": ["mcp__local-aide__local_agent"]
+      },
+      "placeholders": {
+        "ASK_TOOL": { "value": null, "fallback": "ask in plain text and stop", "verified": true },
+        "TODO_TOOL": { "value": null, "fallback": "keep a markdown checklist in your reply", "verified": true },
+        "SUBAGENT_TOOL": { "value": null, "fallback": "use local_agent or run the work sequentially", "verified": true },
+        "FOCUS_TOOL": { "value": null, "fallback": "skip focus updates", "verified": true },
+        "BG_FLAG": { "value": null, "fallback": "run the work sequentially", "verified": true }
+      },
+      "env": { "LOCAL_AIDE_PLATFORM": "codex", "LOCAL_AIDE_STATE_DIR": "{localAide.stateDir}" },
+      "features": {
+        "local_aide_mcp": { "fidelity": "identical", "via": "config.toml [mcp_servers.local-aide]", "source": "Codex docs", "verified": true },
+        "skills": { "fidelity": "identical", "via": "~/.agents/skills", "source": "Codex docs", "verified": false },
+        "rules": { "fidelity": "identical", "via": "~/.codex/AGENTS.md jstack block", "source": "Codex docs", "verified": true },
+        "agents": { "fidelity": "close", "via": "~/.codex/agents/*.toml developer_instructions", "source": "unconfirmed format", "verified": false },
+        "ask_ui": { "fidelity": "impossible", "via": "plain-text question, then stop", "source": "no question tool", "verified": true },
+        "todo_ui": { "fidelity": "close", "via": "markdown checklist", "source": "plan", "verified": true },
+        "subagents": { "fidelity": "close", "via": "local_agent or sequential execution", "source": "plan", "verified": true },
+        "prompt_translator": { "fidelity": "close", "via": "UserPromptSubmit additionalContext, else MCP handoff", "source": "hook output shape unconfirmed", "verified": false },
+        "graphify_seed": { "fidelity": "close", "via": "SessionStart additionalContext", "source": "hook output shape unconfirmed", "verified": false },
+        "graphify_delta": { "fidelity": "close", "via": "UserPromptSubmit additionalContext", "source": "hook output shape unconfirmed", "verified": false },
+        "guards": { "fidelity": "close", "via": "PreToolUse Bash deny (rewrite falls back to deny + redirect)", "source": "hook output shape unconfirmed", "verified": false },
+        "compression_shell": { "fidelity": "impossible", "via": "deny + redirect to local_execute run_triage", "source": "no output rewrite", "verified": false },
+        "compression_read": { "fidelity": "impossible", "via": "no built-in read tool; reads go through Bash", "source": "Codex docs", "verified": false },
+        "compression_mcp": { "fidelity": "close", "via": "MCP self-compress only", "source": "plan U6", "verified": false },
+        "call_tracking": { "fidelity": "identical", "via": "PostToolUse track-local-call.mjs", "source": "hook payload shape unconfirmed", "verified": false },
+        "optout": { "fidelity": "identical", "via": "UserPromptSubmit guard-read-hook --mode optout", "source": "hook payload shape unconfirmed", "verified": false },
+        "mcp_tool_prefix": { "fidelity": "identical", "via": "mcp__local-aide__<tool>", "source": "web summary of Codex docs", "verified": false }
+      }
+    }
+  ],
+  "hooks": [
+    { "id": "local-aide-read-guard", "event": "pre_tool", "tools": ["read"], "runtime": "node", "script": "local-aide/scripts/guard-read-hook.mjs", "args": ["--platform", "{host}"], "timeout": 5, "hosts": ["antigravity", "cursor", "claude"] },
+    { "id": "local-aide-write-guard", "event": "pre_tool", "tools": ["edit"], "runtime": "node", "script": "local-aide/scripts/guard-write-hook.mjs", "args": ["--platform", "{host}"], "timeout": 5, "hosts": ["antigravity", "cursor", "claude", "codex"] },
+    { "id": "local-aide-swarm-guard", "event": "pre_tool", "tools": ["subagent"], "runtime": "node", "script": "local-aide/scripts/guard-swarm-hook.mjs", "args": ["--platform", "{host}"], "timeout": 5, "hosts": ["antigravity", "cursor", "claude"] },
+    { "id": "local-aide-swarm-guard-subagent-start", "event": "subagent_start", "runtime": "node", "script": "local-aide/scripts/guard-swarm-hook.mjs", "args": ["--platform", "{host}"], "timeout": 5, "hosts": ["cursor"] },
+    { "id": "local-aide-command-guard", "event": "pre_tool", "tools": ["shell", "grep", "glob"], "runtime": "node", "script": "local-aide/scripts/guard-command-hook.mjs", "args": ["--platform", "{host}"], "timeout": 5, "hosts": ["antigravity", "cursor", "claude", "codex"] },
+    { "id": "local-aide-optout", "event": "turn_start", "runtime": "node", "script": "local-aide/scripts/guard-read-hook.mjs", "args": ["--platform", "{host}", "--mode", "optout"], "timeout": 3, "hosts": ["cursor", "claude", "codex"] },
+    { "id": "local-aide-session-tracker", "event": "post_tool", "tools": ["mcp_any", "shell"], "runtime": "node", "script": "local-aide/scripts/track-local-call.mjs", "args": [], "timeout": 3, "hosts": ["antigravity", "cursor", "claude", "codex"] },
+    { "id": "local-aide-post-compress", "event": "post_tool", "tools": ["read", "shell", "grep", "mcp_local"], "runtime": "node", "script": "local-aide/scripts/post-compress-hook.mjs", "args": [], "timeout": 10, "hosts": ["antigravity", "claude"] },
+    { "id": "graphify-session-start", "event": "session_start", "runtime": "python", "script": "graphify/graphify/auto/hook_fastpath.py", "args": ["--host", "{host}", "--event", "{event}", "--auto-graphify-hook"], "timeout": 5, "hosts": ["antigravity", "cursor", "claude", "codex"] },
+    { "id": "graphify-turn-start", "event": "turn_start", "runtime": "python", "script": "graphify/graphify/auto/hook_fastpath.py", "args": ["--host", "{host}", "--event", "{event}", "--auto-graphify-hook"], "timeout": 5, "hosts": ["antigravity", "cursor", "claude", "codex"] },
+    { "id": "graphify-pre-tool", "event": "pre_tool", "tools": ["read", "grep"], "runtime": "python", "script": "graphify/graphify/auto/hook_fastpath.py", "args": ["--host", "{host}", "--event", "{event}", "--auto-graphify-hook"], "timeout": 3, "hosts": ["antigravity", "cursor", "claude"] },
+    { "id": "graphify-post-edit", "event": "post_tool", "tools": ["edit", "mcp_local_execute", "mcp_local_agent"], "runtime": "python", "script": "graphify/graphify/auto/hook_fastpath.py", "args": ["--host", "{host}", "--event", "{event}", "--auto-graphify-hook"], "timeout": 3, "hosts": ["antigravity", "cursor", "claude", "codex"] },
+    { "id": "graphify-post-observe", "event": "post_tool", "tools": ["shell", "mcp_local_analyze"], "runtime": "python", "script": "graphify/graphify/auto/hook_fastpath.py", "args": ["--host", "{host}", "--event", "{event}", "--auto-graphify-hook"], "timeout": 2, "hosts": ["antigravity", "cursor", "claude", "codex"] },
+    { "id": "graphify-file-edit", "event": "file_edit", "runtime": "python", "script": "graphify/graphify/auto/hook_fastpath.py", "args": ["--host", "{host}", "--event", "{event}", "--auto-graphify-hook"], "timeout": 3, "hosts": ["cursor"] },
+    { "id": "prompt-translator-antigravity", "event": "turn_start", "runtime": "node", "script": "prompt-translator/src/cli/hook-antigravity.mjs", "args": [], "timeout": 35, "hosts": ["antigravity"] },
+    { "id": "prompt-translator-cursor", "event": "turn_start", "runtime": "node", "script": "prompt-translator/src/cli/hook-cursor.mjs", "args": ["--prompt-translator-hook"], "timeout": 35, "hosts": ["cursor"] }
+  ]
+}

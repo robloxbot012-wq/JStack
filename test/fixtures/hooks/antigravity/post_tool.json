@@ -1,0 +1,21 @@
+{
+  "conversationId": "fixture-ag-0001",
+  "invocationNum": 1,
+  "modelName": "fixture-model",
+  "workspacePaths": [
+    "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack"
+  ],
+  "cwd": "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack",
+  "lastUserInput": "make the read guard also cover view_file and add a test for it",
+  "toolCall": {
+    "id": "fixture-call-1",
+    "name": "run_command",
+    "args": {
+      "CommandLine": "node --test",
+      "WaitMsBeforeAsync": 10000,
+      "toolSummary": "Unit tests"
+    }
+  },
+  "stepIdx": 3,
+  "toolResult": "ok 1 - fixture line 1\nok 2 - fixture line 2\nok 3 - fixture line 3\nok 4 - fixture line 4\nok 5 - fixture line 5\nok 6 - fixture line 6\nok 7 - fixture line 7\nok 8 - fixture line 8\nok 9 - fixture line 9\nok 10 - fixture line 10\nok 11 - fixture line 11\nok 12 - fixture line 12\nok 13 - fixture line 13\nok 14 - fixture line 14\nok 15 - fixture line 15\nok 16 - fixture line 16\nok 17 - fixture line 17\nok 18 - fixture line 18\nok 19 - fixture line 19\nok 20 - fixture line 20\nok 21 - fixture line 21\nok 22 - fixture line 22\nok 23 - fixture line 23\nok 24 - fixture line 24\nok 25 - fixture line 25\nok 26 - fixture line 26\nok 27 - fixture line 27\nok 28 - fixture line 28\nok 29 - fixture line 29\nok 30 - fixture line 30\nok 31 - fixture line 31\nok 32 - fixture line 32\nok 33 - fixture line 33\nok 34 - fixture line 34\nok 35 - fixture line 35\nok 36 - fixture line 36\nok 37 - fixture line 37\nok 38 - fixture line 38\nok 39 - fixture line 39\nok 40 - fixture line 40"
+}

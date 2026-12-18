@@ -1,0 +1,18 @@
+{
+  "conversationId": "fixture-ag-0001",
+  "invocationNum": 1,
+  "modelName": "fixture-model",
+  "workspacePaths": [
+    "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack"
+  ],
+  "cwd": "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack",
+  "lastUserInput": "make the read guard also cover view_file and add a test for it",
+  "toolCall": {
+    "id": "fixture-call-1",
+    "name": "read_file",
+    "args": {
+      "Path": "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack\\local-aide\\scripts\\hook-common.mjs"
+    }
+  },
+  "stepIdx": 3
+}

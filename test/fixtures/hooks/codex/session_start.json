@@ -1,0 +1,9 @@
+{
+  "session_id": "fixture-codex-0001",
+  "transcript_path": null,
+  "cwd": "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack",
+  "hook_event_name": "SessionStart",
+  "model": "fixture-model",
+  "permission_mode": "default",
+  "source": "startup"
+}

@@ -1,0 +1,10 @@
+{
+  "conversationId": "fixture-ag-0001",
+  "invocationNum": 0,
+  "modelName": "fixture-model",
+  "workspacePaths": [
+    "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack"
+  ],
+  "cwd": "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack",
+  "lastUserInput": ""
+}

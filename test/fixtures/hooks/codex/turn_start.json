@@ -1,0 +1,10 @@
+{
+  "session_id": "fixture-codex-0001",
+  "turn_id": "fixture-turn-0001",
+  "transcript_path": null,
+  "cwd": "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack",
+  "hook_event_name": "UserPromptSubmit",
+  "model": "fixture-model",
+  "permission_mode": "default",
+  "prompt": "make the read guard also cover view_file and add a test for it"
+}

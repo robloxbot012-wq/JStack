@@ -1,0 +1,18 @@
+{
+  "conversation_id": "fixture-cursor-0001",
+  "generation_id": "fixture-gen-0001",
+  "model": "fixture-model",
+  "hook_event_name": "preToolUse",
+  "cursor_version": "fixture",
+  "workspace_roots": [
+    "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack"
+  ],
+  "cwd": "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack",
+  "tool_name": "StrReplace",
+  "tool_use_id": "fixture-tool-3",
+  "tool_input": {
+    "file_path": "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack\\README.md",
+    "old_string": "J-Stack",
+    "new_string": "J-Stack (multi-host)"
+  }
+}

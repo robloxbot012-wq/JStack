@@ -1,0 +1,13 @@
+{
+  "session_id": "fixture-claude-0001",
+  "transcript_path": "C:\\Users\\Jaydon\\.claude\\projects\\fixture\\fixture-claude-0001.jsonl",
+  "cwd": "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack",
+  "permission_mode": "default",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "mcp__local-aide__local_analyze",
+  "tool_use_id": "toolu_fixture4",
+  "tool_input": {
+    "mode": "prompt",
+    "prompt": "summarize hosts.json"
+  }
+}

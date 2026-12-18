@@ -1,0 +1,20 @@
+{
+  "conversationId": "fixture-ag-0001",
+  "invocationNum": 1,
+  "modelName": "fixture-model",
+  "workspacePaths": [
+    "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack"
+  ],
+  "cwd": "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack",
+  "lastUserInput": "make the read guard also cover view_file and add a test for it",
+  "toolCall": {
+    "id": "fixture-call-1",
+    "name": "mcp_jstack_local-aide_local_analyze",
+    "args": {
+      "mode": "prompt",
+      "prompt": "summarize hosts.json",
+      "toolSummary": "Hosts summary"
+    }
+  },
+  "stepIdx": 3
+}

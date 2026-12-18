@@ -1,0 +1,14 @@
+{
+  "session_id": "fixture-codex-0001",
+  "turn_id": "fixture-turn-0001",
+  "transcript_path": null,
+  "cwd": "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack",
+  "hook_event_name": "PreToolUse",
+  "model": "fixture-model",
+  "permission_mode": "default",
+  "tool_name": "Bash",
+  "tool_use_id": "call_fixture2",
+  "tool_input": {
+    "command": "git status --short"
+  }
+}

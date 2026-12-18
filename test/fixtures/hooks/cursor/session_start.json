@@ -1,0 +1,14 @@
+{
+  "conversation_id": "fixture-cursor-0001",
+  "generation_id": "fixture-gen-0001",
+  "model": "fixture-model",
+  "hook_event_name": "sessionStart",
+  "cursor_version": "fixture",
+  "workspace_roots": [
+    "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack"
+  ],
+  "cwd": "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack",
+  "session_id": "fixture-cursor-0001",
+  "is_background_agent": false,
+  "composer_mode": "agent"
+}

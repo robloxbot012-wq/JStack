@@ -1,0 +1,15 @@
+{
+  "session_id": "fixture-claude-0001",
+  "transcript_path": "C:\\Users\\Jaydon\\.claude\\projects\\fixture\\fixture-claude-0001.jsonl",
+  "cwd": "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack",
+  "permission_mode": "default",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Edit",
+  "tool_use_id": "toolu_fixture3",
+  "tool_input": {
+    "file_path": "C:\\Users\\Jaydon\\.gemini\\antigravity\\scratch\\JStack\\README.md",
+    "old_string": "J-Stack",
+    "new_string": "J-Stack (multi-host)",
+    "replace_all": false
+  }
+}
