@@ -2,14 +2,12 @@ import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } fro
 import { join } from "node:path";
 import { isOllamaReachable, resolveStateDir, ROOT_DIR } from "./runtime-config.mjs";
 import { getGuardBypassReason } from "./training-guard.mjs";
-import { checkAndRecordOptout, getHookPlatform, runHookMain } from "./hook-common.mjs";
+import { checkAndRecordOptout, runHookMain, sessionKey } from "./hook-common.mjs";
 
 const CONFIG_PATH = join(ROOT_DIR, "swarm-config.json");
 const MAX_AGE_MS = 30 * 60 * 1000;
 const TEDIOUS_LOCAL_RX = /\b(docs?|readme|unit[\s-]?tests?|boilerplate|crud|bulk[\s-]?rename|comments?|docstrings?|formatting|lint[\s-]?cleanup|migrat|config|schema|repetitive|changelog)\b/i;
 const COMPLEX_CLOUD_RX = /\b(architect|race[\s-]?condition|oom|kernel|ssh|live[\s-]?debug|security[\s-]?audit|deadlock|compil|gpu[\s-]?driver|deploy|tunnel|investigat|root[\s-]?cause|diagnos)\b/i;
-
-const platform = getHookPlatform();
 
 function loadConfig() {
   try {
@@ -67,14 +65,14 @@ function readLastModelFromTranscript(transcriptPath) {
   return "";
 }
 
-function resolveLowerModel(payload, requestedModel, cfg) {
+function resolveLowerModel(ev, requestedModel, cfg) {
   const ladder = Array.isArray(cfg.modelLadder) ? cfg.modelLadder : [];
   if (ladder.length === 0) return null;
   const tiers = Math.max(1, Number(cfg.tiersBelowOrchestrator || 1));
 
-  let orch = String(payload.modelName || payload.model || "").trim();
+  let orch = String(ev.model || "").trim();
   if (!orch || orch.toLowerCase() === "auto") {
-    orch = readLastModelFromTranscript(String(payload.transcriptPath || payload.transcript_path || ""));
+    orch = readLastModelFromTranscript(String(ev.transcriptPath || ""));
   }
   const orchIdx = findLadderIndex(orch, ladder);
   if (orchIdx < 0) return null;
@@ -91,57 +89,55 @@ function resolveLowerModel(payload, requestedModel, cfg) {
 }
 
 runHookMain(
-  async (payload, { emitRaw, emitDeny }) => {
-    const allow = (rewriteModel = null, cursorToolInput = null) => {
-      if (platform === "cursor") {
-        const out = { permission: "allow" };
-        if (rewriteModel && cursorToolInput && typeof cursorToolInput === "object") {
-          out.updated_input = { ...cursorToolInput, model: rewriteModel };
-        }
-        return emitRaw(out);
+  async (ev, { allow, rewriteInput, deny: emitDeny }) => {
+    const args = ev.input || {};
+    const toolLabel = ev.toolName || "subagent";
+    const allowWithModel = (rewriteModel = null) => {
+      if (rewriteModel && ev.input) {
+        return rewriteInput(
+          { model: rewriteModel },
+          {
+            tool: toolLabel,
+            target: String(args.name || args.description || "subagent"),
+            reason: `Enforce one-tier-lower cloud worker model: ${rewriteModel}`,
+          }
+        );
       }
-      const out = { decision: "allow" };
-      if (rewriteModel) out.overwrite = { model: rewriteModel };
-      return emitRaw(out);
+      return allow();
     };
 
-    const args = payload.toolCall?.args || payload.tool_input || payload.input || {};
-    if (platform !== "cursor") {
-      const action = String(args.action || "").toLowerCase();
-      if (action !== "add") return allow();
+    if ((ev.toolName === "swarm" || "action" in args) && String(args.action || "").toLowerCase() !== "add") {
+      return allow();
     }
 
     const cfg = loadConfig();
-    const rewriteModel = resolveLowerModel(payload, String(args.model || "").trim(), cfg);
+    const rewriteModel = resolveLowerModel(ev, String(args.model || "").trim(), cfg);
 
-    if (platform === "cursor") {
-      const subType = String(args.subagent_type || payload.subagent_type || "").trim().toLowerCase();
-      if (/^(explore|research|browser|shell|firestore-rules-author|image-generator)$/i.test(subType)) {
-        return allow(rewriteModel, payload.tool_input);
-      }
+    const subType = String(args.subagent_type || ev.raw.subagent_type || "").trim().toLowerCase();
+    if (/^(explore|research|browser|shell|firestore-rules-author|image-generator)$/i.test(subType)) {
+      return allowWithModel(rewriteModel);
     }
 
     const stateDir = resolveStateDir();
     const lastAgentsFile = join(stateDir, "last-agents.txt");
 
     // Step 1: Local agents first
-    const skipLocalCheck = checkAndRecordOptout(payload, platform) || Boolean(await getGuardBypassReason());
+    const skipLocalCheck = checkAndRecordOptout(ev) || Boolean(await getGuardBypassReason());
     if (!skipLocalCheck) {
       let hasLocalAgents = false;
-      const convRaw = String(payload.conversationId || payload.conversation_id || payload.session_id || "");
-      if (convRaw) {
-        const convAgents = join(stateDir, "sessions", convRaw.replace(/[^a-zA-Z0-9_-]/g, "_") + ".agents");
+      const convKey = sessionKey(ev);
+      if (convKey) {
+        const convAgents = join(stateDir, "sessions", convKey + ".agents");
         if (existsSync(convAgents) && Date.now() - statSync(convAgents).mtimeMs <= MAX_AGE_MS) {
           hasLocalAgents = true;
         }
       }
-      if (!hasLocalAgents && !convRaw && existsSync(lastAgentsFile)) {
+      if (!hasLocalAgents && !convKey && existsSync(lastAgentsFile)) {
         if (Date.now() - statSync(lastAgentsFile).mtimeMs <= MAX_AGE_MS) {
           hasLocalAgents = true;
         }
       }
 
-      const toolLabel = platform === "cursor" ? "Task" : "swarm";
       if (!hasLocalAgents) {
         if (await isOllamaReachable()) {
           const firstCount = Math.max(1, Number(cfg.localAgentsFirst || 5));
@@ -168,7 +164,7 @@ runHookMain(
     }
 
     // Step 2: Always enforce one-tier-lower cloud worker model
-    return allow(rewriteModel, platform === "cursor" ? payload.tool_input : null);
+    return allowWithModel(rewriteModel);
   },
-  { platform, hookName: "swarm", deadlineMs: 4200 }
+  { hookName: "swarm", deadlineMs: 4200 }
 );

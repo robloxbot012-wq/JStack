@@ -2,9 +2,8 @@ import { existsSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { isOllamaReachable, ROOT_DIR } from "./runtime-config.mjs";
 import { getGuardBypassReason } from "./training-guard.mjs";
-import { checkAndRecordOptout, getHookPlatform, runHookMain } from "./hook-common.mjs";
+import { checkAndRecordOptout, commandOf, hostWrapsShell, isJexecCommand, jexecCommand, runHookMain } from "./hook-common.mjs";
 
-const platform = getHookPlatform();
 const LOCAL_GIT_SCRIPT = join(ROOT_DIR, "scripts", "local-git.mjs");
 
 function findUnquotedSemicolon(str) {
@@ -58,15 +57,25 @@ export function rewriteCommandWithCap(cmdLine, osPlatform = process.platform) {
   return null;
 }
 
+// Commands whose output is always tiny or that must keep running in the foreground shell are not wrapped.
+const TRIVIAL_CMD_RX = /^\s*(cd|pwd|echo|mkdir|md|touch|rm|del|rmdir|mv|move|cp|copy|Set-Location|Write-Host|Write-Output|whoami|hostname|date|exit|true|clear|cls)\b[^|;&]*$/i;
+
+export function shouldJexecWrap(command, input = {}) {
+  if (!command || isJexecCommand(command)) return false;
+  if (input.is_background || input.run_in_background) return false;
+  return !TRIVIAL_CMD_RX.test(command);
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"))) {
   runHookMain(
-    async (payload, { emitAllow, emitOverwrite, emitDeny }) => {
-      if (checkAndRecordOptout(payload, platform)) return emitAllow();
-      if (await getGuardBypassReason()) return emitAllow();
+    async (ev, { allow, rewriteInput, deny: emitDeny }) => {
+      if (checkAndRecordOptout(ev)) return allow();
+      if (await getGuardBypassReason()) return allow();
 
-      const toolName = String(payload.toolCall?.name || payload.tool_name || "");
-      const args = payload.toolCall?.args || payload.tool_input || payload.input || {};
-      const cmdLine = String(args.CommandLine || args.command || "").trim();
+      const toolName = ev.toolName;
+      const args = ev.input || {};
+      const { key: cmdKey, command: cmdLine } = commandOf(ev);
+      const emitAllow = allow;
 
       if (/^(find_by_name|Glob)$/i.test(toolName)) {
         return emitAllow();
@@ -75,8 +84,7 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.
       if (/^(grep_search|Grep)$/i.test(toolName)) {
         let searchPath = String(args.SearchPath || args.path || args.file_path || "").trim();
         if (searchPath) {
-          const baseCwd = String(payload.cwd || payload.workspace_roots?.[0] || process.cwd());
-          if (!isAbsolute(searchPath)) searchPath = resolve(baseCwd, searchPath);
+          if (!isAbsolute(searchPath)) searchPath = resolve(ev.cwd, searchPath);
           try {
             if (existsSync(searchPath) && statSync(searchPath).isFile()) return emitAllow();
           } catch {}
@@ -89,8 +97,8 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.
         );
       }
 
-      if (/^(run_command|Shell)$/i.test(toolName) && cmdLine) {
-        if (/local-aide\.ps1|local-aide-mcp\.mjs|local-git\.mjs/i.test(cmdLine)) {
+      if (/^(run_command|Shell|Bash)$/i.test(toolName) && cmdLine) {
+        if (/local-aide\.ps1|local-aide-mcp\.mjs|local-git\.mjs/i.test(cmdLine) || isJexecCommand(cmdLine)) {
           return emitAllow();
         }
 
@@ -138,13 +146,15 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.
         if (cap) {
           if (cap.allowDirect) return emitAllow();
           if (!(await isOllamaReachable())) return emitAllow();
-          if (platform === "antigravity") {
-            return emitOverwrite({ CommandLine: cap.rewritten }, toolName, cmdLine, cap.reason);
-          }
-          return emitDeny(
-            "Blocked uncapped log/file dump in raw shell: Pass -Tail 60 / --tail 60, or use local_execute(mode=\"run_triage\", command=..., cwd=..., prompt=...) / local_analyze(mode=\"read_smart\", files=[...], query=\"...\").",
-            toolName,
-            cmdLine
+          return rewriteInput(
+            { [cmdKey]: cap.rewritten },
+            {
+              tool: toolName,
+              target: cmdLine,
+              reason: cap.reason,
+              fallbackDeny:
+                "Blocked uncapped log/file dump in raw shell: Pass -Tail 60 / --tail 60, or use local_execute(mode=\"run_triage\", command=..., cwd=..., prompt=...) / local_analyze(mode=\"read_smart\", files=[...], query=\"...\").",
+            }
           );
         }
 
@@ -160,10 +170,17 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.
             cmdLine
           );
         }
+
+        if (hostWrapsShell(ev.host) && shouldJexecWrap(cmdLine, args)) {
+          return rewriteInput(
+            { [cmdKey]: jexecCommand(ev.host, cmdLine) },
+            { tool: toolName, target: cmdLine, reason: "Wrapped with jexec (distill + archive large output)" }
+          );
+        }
       }
 
       return emitAllow();
     },
-    { platform, hookName: "command", deadlineMs: 4200 }
+    { hookName: "command", deadlineMs: 4200 }
   );
 }

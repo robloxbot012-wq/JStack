@@ -1,25 +1,17 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isTestIsolated, resolveStateDir } from "./runtime-config.mjs";
-import { pruneStaleDirFiles } from "./hook-common.mjs";
+import { commandOf, pruneStaleDirFiles, runHookMain, sessionKey } from "./hook-common.mjs";
 
 const SESSION_PRUNE_AGE_MS = 24 * 60 * 60 * 1000;
 
-let raw = "";
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (c) => (raw += c));
-process.stdin.on("end", () => {
-  try {
-    const payload = JSON.parse(raw || "{}");
-    const rawToolName = String(payload.toolCall?.name || payload.tool_name || "");
-    let args = payload.toolCall?.args ?? payload.tool_input ?? payload.input ?? {};
-    if (typeof args === "string") {
-      try { args = JSON.parse(args); } catch { args = {}; }
-    }
-    if (!args || typeof args !== "object") args = {};
+runHookMain(
+  async (ev, { allow }) => {
+    const rawToolName = ev.toolName;
+    const args = ev.input || {};
     const effectiveArgs = args.arguments && typeof args.arguments === "object" ? args.arguments : args;
-    const cmdLine = String(effectiveArgs.CommandLine || effectiveArgs.command || args.CommandLine || args.command || "");
-    const isShellTool = /^(run_command|Shell)$/i.test(rawToolName);
+    const cmdLine = String(effectiveArgs.CommandLine || effectiveArgs.command || commandOf(ev).command || "");
+    const isShellTool = /^(run_command|Shell|Bash)$/i.test(rawToolName);
 
     let isLocalMcp = false;
     let isLocalLlm = false;
@@ -34,8 +26,8 @@ process.stdin.on("end", () => {
     } else {
       const mcpTarget = [
         rawToolName,
-        payload.toolCall?.toolName,
-        payload.mcp_tool_name,
+        ev.raw.toolCall?.toolName,
+        ev.raw.mcp_tool_name,
         args.toolName,
         args.name,
       ]
@@ -64,13 +56,12 @@ process.stdin.on("end", () => {
       isLocalAgents = isLegacyAgents || (isMetaAgent && action === "start");
     }
 
-    if (!isLocalMcp && !isLocalCli) process.exit(0);
-    if (isTestIsolated()) process.exit(0);
+    if (!isLocalMcp && !isLocalCli) return allow();
+    if (isTestIsolated()) return allow();
 
-    const convRaw = String(payload.conversationId || payload.conversation_id || payload.session_id || "");
-    if (!convRaw) process.exit(0);
+    const convKey = sessionKey(ev);
+    if (!convKey) return allow();
 
-    const convKey = convRaw.replace(/[^a-zA-Z0-9_-]/g, "_");
     const sessionsDir = join(resolveStateDir(), "sessions");
     mkdirSync(sessionsDir, { recursive: true });
     const now = new Date().toISOString();
@@ -85,6 +76,7 @@ process.stdin.on("end", () => {
       writeFileSync(join(sessionsDir, `${convKey}.agents`), now, "utf8");
     }
     if (Math.random() < 0.05) pruneStaleDirFiles(sessionsDir, SESSION_PRUNE_AGE_MS);
-  } catch {}
-  process.exit(0);
-});
+    return allow();
+  },
+  { defaultEvent: "post_tool", hookName: "track", deadlineMs: 2500 }
+);
