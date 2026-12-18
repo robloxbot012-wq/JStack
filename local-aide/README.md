@@ -1,6 +1,12 @@
 # local-aide
 
-Local-first AI assistant, MCP server (`scripts/local-aide-mcp.mjs`), IDE hooks, and WPF Monitor (`monitor/`) routing heavy code reading, search, git diffs, summaries, batched edits, and background subagent work to ServerPC's local `qwen4-35b-a3b:iq4xs` over direct gigabit LAN, an authenticated HTTPS Cloudflare tunnel, or offline zero-LLM AST/search tools.
+Local-first AI assistant, 5-slot native Windows C++ `llama-server` + `llama-router` inference stack, MCP server (`scripts/local-aide-mcp.mjs`), IDE token-saving hooks, 5-slot WPF Monitor (`monitor/`), and nightly LoRA trainer (`training-staging/`).
+
+> **Part of the 4-Repo AI Stack:**
+> 1. **[local-aide-server](https://github.com/robloxbot012-wq/local-aide-server)** — Windows Server PC optimization (RAM cleanup, zero-sleep/PCIe power tuning, LAN firewall, health diagnostics)
+> 2. **[local-aide](https://github.com/robloxbot012-wq/local-aide)** *(this repo)* — 5-slot native C++ `llama-server` engine, MCP server, token-saving hooks, 5-slot WPF Monitor & nightly LoRA trainer
+> 3. **[JStack-Skills](https://github.com/robloxbot012-wq/JStack-Skills)** — Unified skills, rules, agents, `/bro`, `/newproject`, `/grill-me` & Prompt Translator for Cursor & Antigravity
+> 4. **[graphify](https://github.com/robloxbot012-wq/graphify)** — Deterministic AST codebase knowledge graph
 
 ## Canonical Architecture & NAS Mirror
 
@@ -33,7 +39,20 @@ Exit codes: `0` = healthy, `1` = degraded/warnings (e.g. ServerPC asleep or quie
 
 - `local_analyze` *(strictly read-only)*: `prompt`, `files`, `read_smart`, `skeleton`, `repomap`, `search`, `diff`, `compact`, `investigate`, `code_review`.
 - `local_execute`: `run_triage`, `write_file`, `edit_file`, `apply_patch` (EOL-safe + syntax rollback), `test_fix_loop`, `git` (`status`, `commit`, `push`, `commit_and_push`).
-- `local_agent`: `start` (up to 4 parallel local `qwen4` workers), `status`, `wait`, `swarm`.
+- `local_agent`: `start` (up to 5 parallel local `qwen4` workers), `status`, `wait`, `swarm`.
+
+## Native C++ Inference Engine (`engine/`)
+
+ServerPC runs Ollama's bundled native Windows C++ CUDA `llama-server.exe` (`cuda_v13`, 5 parallel unified-KV slots) behind `engine/llama-router.mjs` on port `11434` (providing full Ollama `/api/*` + OpenAI `/v1/*` compatibility, Priority Lane 0 interactive routing, `X-Aide-Prefix-Hash` slot affinity, disconnect cancellation, and quiet-hours/LoRA training lockouts).
+
+```powershell
+# Switch ServerPC between native llama-server and legacy Ollama (1-command rollback)
+node engine/switch-engine.mjs --engine llama-server
+node engine/switch-engine.mjs --engine ollama
+
+# Reproducible throughput, VRAM, burst-stress, and 10-case coding parity benchmark
+node scripts/bench-engine.mjs --url http://192.168.137.1:11434
+```
 
 ## Endpoint Resolution Order
 

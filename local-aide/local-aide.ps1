@@ -159,7 +159,7 @@ function Get-TrainingActiveReason {
     } catch { }
     $probeHosts = @()
     if ($HostAddr -ne 'offline') { $probeHosts += $HostAddr }
-    foreach ($candHost in @('192.168.137.1', '192.168.1.29', '100.68.207.44')) {
+    foreach ($candHost in @('192.168.137.1', '192.168.1.29')) {
         if ($probeHosts -notcontains $candHost) { $probeHosts += $candHost }
     }
     foreach ($ph in $probeHosts) {

@@ -11,18 +11,20 @@ description: Full reference manual for local-aide MCP tools, /swarm Stage 1-2 ro
 - **Purpose**: Inspect repo structure, read large files, search code, and analyze diffs.
 - **Modes**:
   - `mode="repomap"`: Instant directory tree (0 LLM tokens).
-  - `mode="read"`: Smart file reading with optional query filtering.
+  - `mode="read_smart"`: Smart file reading (`<=150L`/skeleton/query filtering).
+  - `mode="skeleton"`: Structural outline of files.
   - `mode="search"`: Workspace-wide grep with short-circuiting.
   - `mode="investigate"`: Automatically consumes `graphify-out/graph.json` for architecture/symbol lookups.
-  - `mode="diff"`: Analyze git diffs.
+  - `mode="diff"` / `mode="code_review"` / `mode="compact"`: Analyze git diffs, review code, or compact large text.
 
 ### `local_execute`
 - **Purpose**: Run commands, write/edit files, and perform git operations locally.
-- **Actions**:
-  - `run`: Execute shell commands with log triage.
-  - `write`: Author new files (boilerplate, tests, scripts).
-  - `edit`: Apply surgical or multi-line edits atomically.
-  - `git`: Commit, push, or manage branches.
+- **Modes**:
+  - `mode="run_triage"`: Execute shell commands with log triage.
+  - `mode="write_file"`: Author new files (boilerplate, tests, scripts).
+  - `mode="edit_file"` / `mode="apply_patch"`: Apply surgical or batched edits with optional syntax check.
+  - `mode="test_fix_loop"`: Run test/fix loop locally.
+  - `mode="git"`: Stage, commit, push, or check status.
 
 ### `local_agent`
 - **Purpose**: Spawn and manage local `qwen4` sub-agents for parallel work.
@@ -34,7 +36,7 @@ description: Full reference manual for local-aide MCP tools, /swarm Stage 1-2 ro
 ## 2. `/swarm` & `/orchestrate` Routing (Stage 1-2)
 
 ### Stage 1: Mandatory Local First
-- **Rule**: The first 4 sub-agents **MUST** be local `qwen4` agents via `local_agent_start`.
+- **Rule**: The first 5 sub-agents **MUST** be local `qwen4` agents via `local_agent(action="start", ...)` (backed by ServerPC's 5-slot native C++ `llama-server` + `llama-router`).
 - **Task Selection**: Assign **long, tedious, easy, high-token-volume** tasks (CRUD, boilerplate, bulk renames, docs, unit tests).
 - **Constraint**: Never waste local slots on quick 5-second chores. Cloud workers are blocked until Stage 1 is active.
 
@@ -46,9 +48,9 @@ description: Full reference manual for local-aide MCP tools, /swarm Stage 1-2 ro
 ## 3. Environment & Cache-Shield Limits
 
 ### Environments
-- **ServerPC**: Auto-detects `127.0.0.1:11434`.
-- **Non-ServerPC (LAN)**: Uses local SHA256 cache (`C:\Users\Jaydon\local-aide\state\cache\`) first, then `192.168.137.1:11434`.
-- **Zero NAS Dependency**: All operations run from local disk or LAN.
+- **ServerPC (Windows Local)**: Auto-detects `127.0.0.1:11434` (`llama-router.mjs` -> native C++ `llama-server.exe` on `127.0.0.1:11436`, 5 unified-KV slots).
+- **Non-ServerPC (LAN / Remote)**: Uses local SHA256 cache first, then direct LAN host (`192.168.137.1` / `192.168.1.29`) or authenticated HTTPS Cloudflare tunnel (`LOCAL_AIDE_URL` + `LOCAL_AIDE_TOKEN`).
+- **Cursor Cloud Mode / Standalone Ubuntu**: `local-aide` MCP is intentionally omitted from `JStack-Skills`; when `local_*` tools are absent, fall back directly to native Cursor tools and `Task` subagents.
 
 ### Cache-Shield & Anti-Hang
 - **Hard Caps**: 60s (single), 90s (multi-file).

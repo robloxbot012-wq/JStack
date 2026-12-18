@@ -1,24 +1,29 @@
-__pycache__/
-*.pyc
-.venv/
+# Runtime state, logs & secrets
+**/state/
+**/logs/
+**/config.json
+**/disabled-startup-backup.json
+**/*.log
+.env
+.env.*
+
+# Build & package artifacts
+**/node_modules/
+**/bin/
+**/obj/
+**/dist/
+**/dist-stage/
+**/__pycache__/
+**/*.pyc
+**/.venv/
+**/venv/
+**/graphify-out/
+**/.jstack/
+**/inbox/
+**/out/
+
+# OS & editor noise
 .DS_Store
 Thumbs.db
-
-# Graphify build & generated outputs
-graphify/graphify-out/
-graphify/*.egg-info/
-graphify/dist/
-graphify/build/
-.pytest_cache/
-
-# Local-Aide runtime state & .NET build outputs
-local-aide/state/
-local-aide/out/
-local-aide/inbox/
-local-aide/graphify-out/
-local-aide/config.json
-local-aide/**/*.log
-local-aide/monitor/**/bin/
-local-aide/monitor/**/obj/
-local-aide/monitor/dist/
-local-aide/monitor/dist-stage/
+*.tmp
+*.bak

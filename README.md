@@ -1,44 +1,74 @@
-# JStack
+# JStack — Unified Local-First AI Stack
 
-Unified agent stack for **Cursor** and **Antigravity** — combining skills, rules, subagents, the custom zero-LLM **Auto-Graphify** engine, the **Local-Aide** MCP/hooks/swarm engine, the native Windows WPF **LocalAideMonitor** dashboard, and the **Qwen4 continuous rsLoRA training & evaluation pipeline**.
+> **Plain English (`/bro`):** Everything in your AI setup lives right here in **one clean repo**, split into **4 clear folders**:
+> 1. **`server-mode/`** — Keeps your Windows Server PC fast, lean, and awake 24/7 (auto-closes bloat apps on startup, frees RAM, disables sleep/PCIe power-saving, opens LAN ports).
+> 2. **`local-aide/`** — Runs your 5-bot local `qwen4` AI engine on ServerPC, connects it to Cursor & Antigravity to save cloud tokens, displays the live 5-slot Windows Dashboard, and runs overnight LoRA training.
+> 3. **`skills/`, `rules/`, `agents/`, `prompt-translator/`** — All **66** AI skills (`/bro`, `/newproject`, `/grill-me`, `/poteto-mode`, `/arena`, etc.), rules, agents, and Prompt Translator v2 for Cursor & Antigravity.
+> 4. **`graphify/`** — Builds an instant AST map of any codebase so AI reads way fewer files.
 
-## Included Components
+---
 
-- **Skills (64 total)** (`skills/`):
-  - All 60 P-Stack skills (`poteto-mode`, `arena`, `architect`, `swarm`, `interrogate`, `unslop`, `bro`, all `principle-*` leaves, and playbooks) with graph-first `worker.md` integration.
-  - `local-aide`: local `qwen4` MCP reference manual (`local_analyze`, `local_execute`, `local_agent`) and `/swarm` Stage 1-2 routing.
-  - `apple-design`: Apple Human Interface Guidelines review and design skill (all 13 files).
-  - `grill-me`: interactive one-question-at-a-time design interview with mandatory `/bro` + Technical dual output.
-  - `newproject`: dual-host `/poteto-mode` -> `/grill-me` -> (`/arena` || `/plan`) workflow.
-- **Agents (3)** (`agents/`): `poteto-agent`, `comment-sicko`, `local-worker`.
-- **Always-On Cursor Rules (2)** (`rules/`): `local-aide.mdc`, `dual-output-bro.mdc` *(auto-graphify rules, skill, and hooks are managed directly by `graphify/auto/installer.py`)*.
-- **Custom Auto-Graphify Engine** (`graphify/`):
-  - Custom fork of Graphify (`v0.9.130` + `graphify/auto/`) providing zero-LLM-cost auto-updating shared AST codebase graphs (`graphify-out/graph.json`), fast-path Antigravity & Cursor hooks (`hook_fastpath.py`, `adapters.py`, `worker.py`, `delta.py`, `seed.py`, `guardrails.py`), compact rule/skill templates, and `tests/auto/`.
-- **Local-Aide Runtime, Dashboard & Qwen4 Training Suite** (`local-aide/`):
-  - **MCP Server, Hooks & Swarms** (`local-aide/scripts/`, `local-aide/hooks/`, `local-aide/device-modes/`): Local Ollama `qwen4-35b-a3b:iq4xs` MCP tools, PreToolUse/PostToolUse compression & guard hooks, circuit breaker, cloud gateway, and multi-agent local runners.
-  - **LocalAideMonitor Dashboard** (`local-aide/monitor/`): Native Windows WPF app (`LocalAideMonitor.csproj` + xUnit tests) displaying real-time tokens/s, GPU/VRAM graphs, active & recent tasks, cumulative training/testing loss curves, fit verdict & auto-controller status, `±95% CI`, fresh unseen loss, per-category breakdown, and sealed blind audit metrics.
-  - **Qwen4 Continuous rsLoRA Training Stack** (`local-aide/training-staging/`): Persistent in-VRAM continuous rsLoRA trainer (`continuous_trainer.py`, `train_lora.py`), streaming 3-part disjoint dataset feeder (`dataset_stream.py`), stratified paired evaluation core (`eval_metrics.py`), bounded overfit/underfit auto-controller (`fit_control.py`), GGUF merge & Ollama promotion gate (`export_adapter.py`, `eval_and_promote.py`, `aa_intelligence_eval.py`), probe benchmarks (`benchmarks/`), and Windows supervisor/setup scripts (`run-training.ps1`, `setup-venv.ps1`, `rollback.ps1`, `cleanup-storage.ps1`).
+## Architecture Overview
 
-## Switch Cursor Over to JStack
-
-```powershell
-python scripts/install-cursor.py --verify
+```text
+JStack/
+├── server-mode/          # Block 1: Windows Server Mode Toolkit (RAM, power, firewall, health)
+├── local-aide/           # Block 2: 5-slot C++ llama-server + router, MCP, hooks, 5-slot WPF Monitor, LoRA trainer
+│   ├── engine/           #   llama-router.mjs, switch-engine.mjs, engine-config.json, serverpc-ram-cleanup.ps1
+│   ├── scripts/          #   local-aide-mcp.mjs, local-agent-runner.mjs, hooks, cloud-gateway.mjs, doctor.mjs
+│   ├── monitor/          #   Native Windows WPF 5-slot Dashboard (LocalAideMonitor)
+│   └── training-staging/ #   Nightly quiet-hours Qwen4 LoRA training & eval pipeline
+├── skills/               # Block 3: 66 unified skills for Cursor & Antigravity
+├── rules/                #   Always-on rules (dual-output-bro, local-aide 5-slot, prompt-translator)
+├── agents/               #   Subagent definitions (local-worker 1..5, poteto-agent, comment-sicko)
+├── prompt-translator/    #   Native Prompt Translator v2 (src/, eval/, test/)
+├── hooks/ & .mcp.json    #   Plugin manifests & hook templates (.cursor-plugin/, plugin.json)
+└── graphify/             # Block 4: Deterministic AST codebase knowledge graph
 ```
 
-This links `~/.cursor/plugins/local/jstack` to this repo, switches `~/.cursor/skills/` over to JStack junctions (removing old loose copies), syncs `rules/*.mdc` and `agents/*.md`, and preserves your existing `~/.cursor/hooks.json` and `~/.cursor/mcp.json`.
+---
 
-## Setup & Verification
+## Quick Start by Block
 
-See [`local-aide/README.md`](local-aide/README.md) for Local-Aide setup and [`graphify/README.md`](graphify/README.md) for Auto-Graphify editable installation (`pip install -e ./graphify`).
-
+### 1. Prepare a Windows Server PC (`server-mode/`)
 ```powershell
-# Run Auto-Graphify custom engine tests
-python -m pytest graphify/tests/auto
-
-# Run LocalAideMonitor C# unit tests
-dotnet test local-aide/monitor/Tests/LocalAideMonitor.Tests.csproj
-
-# Run Qwen4 training evaluation & fit controller Python unit tests
-python local-aide/training-staging/tests/test_eval_metrics.py -v
-python local-aide/training-staging/tests/test_fit_control.py -v
+cd server-mode
+.\setup-server-mode.ps1
 ```
+- Disables desktop startup bloat with a reversible JSON backup (`scripts/restore-startup.ps1`), frees RAM via logon task `ServerModeRamGuard`, disables AC sleep/PCIe throttling, opens LAN ports (`11434`, `11435`), and runs `scripts/server-health.ps1`.
+
+### 2. Run & Verify Local-Aide (`local-aide/`)
+```powershell
+cd local-aide
+
+# Start / switch ServerPC to 5-slot native C++ llama-server (or rollback with --engine ollama)
+node engine/switch-engine.mjs --engine llama-server
+
+# Full health, endpoint, hook & mirror diagnostics
+node scripts/doctor.mjs
+
+# Run all 7 offline Node unit suites + 66 .NET Monitor tests
+node scripts/run-all-verify.mjs --unit
+dotnet test monitor/Tests/LocalAideMonitor.Tests.csproj --nologo
+```
+
+### 3. Install Skills, Rules & Prompt Translator (Root Plugin)
+- **Cursor / Antigravity:** Import this repository (`https://github.com/robloxbot012-wq/JStack`) or run:
+  ```bash
+  node scripts/install.mjs
+  ```
+- **Prompt Translator Tests:**
+  ```bash
+  cd prompt-translator
+  npm test
+  ```
+
+### 4. Codebase Knowledge Graph (`graphify/`)
+```bash
+python -m graphify update .
+```
+
+---
+
+## License
+MIT

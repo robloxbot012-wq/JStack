@@ -1,0 +1,19 @@
+{
+  "name": "jstack",
+  "owner": {
+    "name": "robloxbot012-wq"
+  },
+  "metadata": {
+    "description": "Unified AI Stack monorepo: Windows Server Mode toolkit, 5-slot native C++ llama-server + Local-Aide MCP/Monitor/LoRA stack, 66 skills/rules/agents, Prompt Translator v2, and Graphify AST codebase graph.",
+    "version": "2.0.0"
+  },
+  "plugins": [
+    {
+      "name": "jstack",
+      "displayName": "JStack",
+      "source": "./",
+      "description": "Unified AI Stack monorepo: Windows Server Mode toolkit, 5-slot native C++ llama-server + Local-Aide MCP/Monitor/LoRA stack, 66 skills/rules/agents, Prompt Translator v2, and Graphify AST codebase graph.",
+      "version": "2.0.0"
+    }
+  ]
+}

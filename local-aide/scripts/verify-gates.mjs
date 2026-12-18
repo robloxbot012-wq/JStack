@@ -9,7 +9,7 @@ const SSH_ARGS = [
   "ConnectTimeout=5",
   "-i",
   "C:/Users/Jaydon/.ssh/id_ed25519_serverpc",
-  "Jaydon@100.68.207.44",
+  "Jaydon@192.168.137.1",
 ];
 
 function sshPs(script) {
@@ -25,7 +25,7 @@ function assert(cond, msg) {
 }
 
 async function fetchStats() {
-  for (const host of ["127.0.0.1", "192.168.137.1", "100.68.207.44", "192.168.1.29"]) {
+  for (const host of ["127.0.0.1", "192.168.137.1", "192.168.1.29"]) {
     try {
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 2000);

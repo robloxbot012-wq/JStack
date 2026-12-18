@@ -901,6 +901,19 @@ public sealed class LanStatsServer : IDisposable
                 BaseTestingLoss = current.BaseTestingLoss,
                 BestTestingLoss = current.BestTestingLoss,
                 LiveTestingLoss = current.LiveTestingLoss,
+                FreshTestingLoss = current.FreshTestingLoss,
+                MicroTestingLoss = current.MicroTestingLoss,
+                TestingLossCi95 = current.TestingLossCi95,
+                TestingLossPairedSe = current.TestingLossPairedSe,
+                TestingLossPairedZ = current.TestingLossPairedZ,
+                AnchorFreshDrift = current.AnchorFreshDrift,
+                AnchorFreshDriftEma = current.AnchorFreshDriftEma,
+                TestingLossCategories = current.TestingLossCategories ?? new Dictionary<string, TestingLossCategoryModel>(),
+                AuditTestingLoss = current.AuditTestingLoss,
+                LiveAuditTestingLoss = current.LiveAuditTestingLoss,
+                AuditPairedSe = current.AuditPairedSe,
+                AuditPairedZ = current.AuditPairedZ,
+                EvalSchemaVersion = current.EvalSchemaVersion,
                 TestingLossHistory = current.TestingLossHistory ?? new List<double>(),
                 TestingLossStepIndices = current.TestingLossStepIndices ?? new List<int>(),
                 TestRows = current.TestRows,
@@ -913,6 +926,11 @@ public sealed class LanStatsServer : IDisposable
                 ContinuousEnabled = false,
                 StopRequested = false,
                 LearningRate = current.LearningRate,
+                WeightDecay = current.WeightDecay,
+                RoundSteps = current.RoundSteps,
+                ReuseFraction = current.ReuseFraction,
+                Fit = current.Fit,
+                FitTimeline = current.FitTimeline ?? new List<FitTimelinePointModel>(),
                 GradNorm = current.GradNorm,
                 TrainTokensPerSec = current.TrainTokensPerSec,
                 SamplesPerSec = current.SamplesPerSec,
@@ -1036,13 +1054,112 @@ public sealed class LanStatsServer : IDisposable
         }
     }
 
+    private string _cachedEngineMode = "ollama";
+    private DateTime _engineModeReadUtc = DateTime.MinValue;
+    private int _loraDrainDoneForWindow = 0;
+
+    private string GetConfiguredEngineMode()
+    {
+        if ((DateTime.UtcNow - _engineModeReadUtc).TotalSeconds < 5)
+            return _cachedEngineMode;
+        _engineModeReadUtc = DateTime.UtcNow;
+        try
+        {
+            var cfgPath = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                "local-aide", "engine", "engine-config.json");
+            if (File.Exists(cfgPath))
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(cfgPath));
+                if (doc.RootElement.TryGetProperty("mode", out var mProp) && mProp.ValueKind == JsonValueKind.String)
+                {
+                    var m = (mProp.GetString() ?? "ollama").Trim().ToLowerInvariant();
+                    if (m is "ollama" or "llama-server" or "canary")
+                    {
+                        _cachedEngineMode = m;
+                        return _cachedEngineMode;
+                    }
+                }
+            }
+        }
+        catch { }
+        _cachedEngineMode = "ollama";
+        return _cachedEngineMode;
+    }
+
+    private static string ResolveNodeExe()
+    {
+        var candidates = new[]
+        {
+            @"C:\Program Files\nodejs\node.exe",
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".grok", "tools", "node-v22.22.0-win-x64", "node.exe"),
+        };
+        foreach (var c in candidates)
+            if (File.Exists(c)) return c;
+        return "node";
+    }
+
+    private async Task InvokeSwitchEngineAsync(string switchArgs, CancellationToken ct)
+    {
+        var scriptPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            "local-aide", "engine", "switch-engine.mjs");
+        if (!File.Exists(scriptPath)) return;
+        try
+        {
+            using var proc = Process.Start(new ProcessStartInfo
+            {
+                FileName = ResolveNodeExe(),
+                Arguments = $"\"{scriptPath}\" {switchArgs}",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden
+            });
+            if (proc != null)
+            {
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(110));
+                try { await proc.WaitForExitAsync(timeoutCts.Token); } catch { }
+            }
+        }
+        catch { }
+    }
+
+    private async Task<bool> AnyLlamaSlotProcessingAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var resp = await _livenessHttp.GetAsync("http://127.0.0.1:11436/slots", ct);
+            if (!resp.IsSuccessStatusCode) return false;
+            var json = await resp.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return false;
+            foreach (var slot in doc.RootElement.EnumerateArray())
+            {
+                if (slot.TryGetProperty("is_processing", out var ip) && ip.ValueKind == JsonValueKind.True)
+                    return true;
+                if (slot.TryGetProperty("state", out var st) && st.ValueKind == JsonValueKind.Number && st.GetInt32() != 0)
+                    return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
     private async Task RecoverOllamaAfterStopAsync(CancellationToken ct)
     {
         if (ct.IsCancellationRequested || IsTrainingOrQuietLocked()) return;
+        var mode = GetConfiguredEngineMode();
+        if (mode == "canary") return;
         if (Interlocked.CompareExchange(ref _ollamaRecoveryInFlight, 1, 0) != 0) return;
         _lastRecoveryAttemptUtc = DateTime.UtcNow;
         try
         {
+            if (mode == "llama-server")
+            {
+                await InvokeSwitchEngineAsync("--ensure", ct);
+                return;
+            }
             bool alreadyUp = false;
             try
             {
@@ -1131,6 +1248,81 @@ public sealed class LanStatsServer : IDisposable
     private GpuInfo _lastValidGpu = new();
     private int _gpuMissStreak = 0;
 
+    private int _livenessInFlight = 0;
+    private int _livenessFailStreak = 0;
+    private DateTime _lastLivenessProbeUtc = DateTime.UtcNow;
+    private readonly HttpClient _livenessHttp = new() { Timeout = TimeSpan.FromSeconds(10) };
+
+    private async Task CheckInferenceLivenessAsync(CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested || IsTrainingOrQuietLocked()) return;
+        var mode = GetConfiguredEngineMode();
+        if (mode == "canary") return;
+        if (!_ollamaOnline || _latestModels.Count == 0 || _latestGpu.UtilizationPct >= 5) return;
+        if (Interlocked.CompareExchange(ref _livenessInFlight, 1, 0) != 0) return;
+        _lastLivenessProbeUtc = DateTime.UtcNow;
+        try
+        {
+            if (mode == "llama-server" && await AnyLlamaSlotProcessingAsync(ct))
+            {
+                _livenessFailStreak = 0;
+                return;
+            }
+            var bodyJson = JsonSerializer.Serialize(new
+            {
+                model = ResolvePrewarmModelName(),
+                messages = new[] { new { role = "user", content = "1" } },
+                stream = false,
+                think = false,
+                keep_alive = "60m",
+                options = new { num_predict = 1, temperature = 0 }
+            });
+            using var content = new StringContent(bodyJson, Encoding.UTF8, "application/json");
+            using var resp = await _livenessHttp.PostAsync("http://127.0.0.1:11434/api/chat", content, ct);
+            if (resp.IsSuccessStatusCode)
+            {
+                _livenessFailStreak = 0;
+                return;
+            }
+            _livenessFailStreak++;
+        }
+        catch
+        {
+            if (ct.IsCancellationRequested || IsTrainingOrQuietLocked()) return;
+            if (_latestGpu.UtilizationPct < 5)
+                _livenessFailStreak++;
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _livenessInFlight, 0);
+        }
+
+        if (_livenessFailStreak >= 2 && !IsTrainingOrQuietLocked() && _latestGpu.UtilizationPct < 5 &&
+            (DateTime.UtcNow - _lastRecoveryAttemptUtc).TotalSeconds >= 60)
+        {
+            _livenessFailStreak = 0;
+            if (mode == "llama-server")
+            {
+                await InvokeSwitchEngineAsync("--engine llama-server", ct);
+                return;
+            }
+            try
+            {
+                foreach (var pname in new[] { "llama-server", "ollama" })
+                {
+                    foreach (var p in Process.GetProcessesByName(pname))
+                    {
+                        try { p.Kill(entireProcessTree: true); } catch { }
+                        finally { p.Dispose(); }
+                    }
+                }
+            }
+            catch { }
+            await Task.Delay(1500, ct);
+            await RecoverOllamaAfterStopAsync(ct);
+        }
+    }
+
     private async Task HardwarePollLoopAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
@@ -1140,30 +1332,47 @@ public sealed class LanStatsServer : IDisposable
                 await RefreshHardwareOnceAsync(ct);
                 _store.SampleTick(_latestGpu);
 
+                var engineMode = GetConfiguredEngineMode();
                 if (!IsTrainingOrQuietLocked())
                 {
-                    if (!_ollamaOnline)
+                    Interlocked.Exchange(ref _loraDrainDoneForWindow, 0);
+                    if (engineMode != "canary")
                     {
-                        _ollamaOfflineStreak++;
-                        if (_ollamaOfflineStreak >= 10 && (DateTime.UtcNow - _lastRecoveryAttemptUtc).TotalSeconds >= 30)
+                        if (!_ollamaOnline)
+                        {
+                            _livenessFailStreak = 0;
+                            _ollamaOfflineStreak++;
+                            if (_ollamaOfflineStreak >= 10 && (DateTime.UtcNow - _lastRecoveryAttemptUtc).TotalSeconds >= 30)
+                            {
+                                _ollamaOfflineStreak = 0;
+                                _ = Task.Run(() => RecoverOllamaAfterStopAsync(ct), ct);
+                            }
+                        }
+                        else
                         {
                             _ollamaOfflineStreak = 0;
-                            _ = Task.Run(() => RecoverOllamaAfterStopAsync(ct), ct);
-                        }
-                    }
-                    else
-                    {
-                        _ollamaOfflineStreak = 0;
-                        if (_latestModels.Count == 0 && _latestGpu.Available && _latestGpu.VramTotalMb >= 20000 &&
-                            (DateTime.UtcNow - _lastPrewarmAttemptUtc).TotalSeconds >= 90)
-                        {
-                            _ = Task.Run(() => PrewarmQwen4Async(ct), ct);
+                            if (engineMode == "ollama" && _latestModels.Count == 0 && _latestGpu.Available && _latestGpu.VramTotalMb >= 20000 &&
+                                (DateTime.UtcNow - _lastPrewarmAttemptUtc).TotalSeconds >= 90)
+                            {
+                                _ = Task.Run(() => PrewarmQwen4Async(ct), ct);
+                            }
+                            else if (_latestModels.Count > 0 && _latestGpu.UtilizationPct < 5 &&
+                                (DateTime.UtcNow - _lastLivenessProbeUtc).TotalSeconds >= 60 &&
+                                GetSnapshot().ActiveSlots == 0)
+                            {
+                                _ = Task.Run(() => CheckInferenceLivenessAsync(ct), ct);
+                            }
                         }
                     }
                 }
                 else
                 {
                     _ollamaOfflineStreak = 0;
+                    _livenessFailStreak = 0;
+                    if (engineMode == "llama-server" && Interlocked.CompareExchange(ref _loraDrainDoneForWindow, 1, 0) == 0)
+                    {
+                        _ = Task.Run(() => InvokeSwitchEngineAsync("--drain-for-lora", ct), ct);
+                    }
                 }
             }
             catch { }
@@ -1639,6 +1848,7 @@ public sealed class LanStatsServer : IDisposable
         try { _listener?.Stop(); } catch { }
         _http.Dispose();
         _prewarmHttp.Dispose();
+        _livenessHttp.Dispose();
         _cts.Dispose();
     }
 }

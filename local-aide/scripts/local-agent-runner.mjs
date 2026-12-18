@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import http from "node:http";
 import https from "node:https";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,7 +45,10 @@ const CONFIG_PATH = join(ROOT_DIR, "swarm-config.json");
 const OLLAMA_PORT = 11434;
 const TELEMETRY_PORT = 11435;
 const MODEL = getModelName();
-const MAX_SLOTS = 4;
+const MAX_SLOTS = 5;
+
+const KEEP_ALIVE_HTTP_AGENT = new http.Agent({ keepAlive: true, maxSockets: 16 });
+const KEEP_ALIVE_HTTPS_AGENT = new https.Agent({ keepAlive: true, maxSockets: 16 });
 const SKIP_DIRS = new Set(["node_modules", ".git", "bin", "obj", "dist", ".venv", "venv", "__pycache__"]);
 
 const FALLBACK_CONFIG_PATH = join(homedir(), "local-aide", "swarm-config.json");
@@ -56,7 +60,7 @@ export function loadSwarmConfig() {
     } catch {}
   }
   return {
-    localAgentsFirst: 4,
+    localAgentsFirst: 5,
     modelLadder: [
       "Claude Opus 5.5 (High)",
       "Gemini 4 Carbon (High)",
@@ -540,8 +544,8 @@ async function resolveOllamaHost() {
 }
 
 function postTelemetry(endpoint, path, obj) {
-  if (isTestIsolated() || !endpoint?.monitorBaseUrl) return;
-  httpRequestJson(`${endpoint.monitorBaseUrl}${path}`, {
+  if (isTestIsolated() || !endpoint?.monitorBaseUrl) return Promise.resolve();
+  return httpRequestJson(`${endpoint.monitorBaseUrl}${path}`, {
     method: "POST",
     headers: endpoint.headers || {},
     body: obj,
@@ -575,7 +579,7 @@ async function acquireSlot(deadlineMs) {
         return { slotPath, slotNum: idx };
       } catch {}
     }
-    await new Promise((r) => setTimeout(r, 400));
+    await new Promise((r) => setTimeout(r, 25));
   }
   return null;
 }
@@ -585,7 +589,7 @@ function releaseSlot(slotPath) {
   try { unlinkSync(slotPath); } catch {}
 }
 
-function callOllamaChat(endpoint, messages, onTick) {
+function callOllamaChat(endpoint, messages, onTick, prefixHash = "") {
   return new Promise((resolvePromise, reject) => {
     const parsed = new URL(`${endpoint.ollamaBaseUrl}/api/chat`);
     const mod = parsed.protocol === "https:" ? https : http;
@@ -605,10 +609,13 @@ function callOllamaChat(endpoint, messages, onTick) {
         path: parsed.pathname + parsed.search,
         method: "POST",
         timeout: 300000,
+        agent: parsed.protocol === "https:" ? KEEP_ALIVE_HTTPS_AGENT : KEEP_ALIVE_HTTP_AGENT,
         headers: {
           ...(endpoint.headers || {}),
           "Content-Type": "application/json; charset=utf-8",
           "Content-Length": Buffer.byteLength(body, "utf8"),
+          "X-Aide-Priority": "swarm",
+          ...(prefixHash ? { "X-Aide-Prefix-Hash": prefixHash } : {}),
         },
       },
       (res) => {
@@ -644,13 +651,20 @@ function callOllamaChat(endpoint, messages, onTick) {
               for (const tc of m.tool_calls) toolCalls.push(tc);
               hasTok = true;
             }
+            if (Number(chunk?._tool_tokens || 0) > 0) {
+              hasTok = true;
+            }
             if (hasTok) {
               const now = Date.now();
               if (firstTokMs < 0) {
                 firstTokMs = now;
                 lastTickMs = now;
               }
-              tokChunks++;
+              if (Number(chunk?._tool_tokens || 0) > 0) {
+                tokChunks += Number(chunk._tool_tokens);
+              } else {
+                tokChunks++;
+              }
             }
           }
           const now = Date.now();
@@ -742,7 +756,7 @@ function recordTelemetryFinish(endpoint, state, totalPromptTok, totalCompTok, la
     writeFileSync(LAST_CALL_FILE, now, "utf8");
     writeFileSync(join(STATE_DIR, "last-llm-call.txt"), now, "utf8");
   } catch {}
-  postTelemetry(endpoint, "/ingest/finish", rec);
+  return postTelemetry(endpoint, "/ingest/finish", rec);
 }
 
 export async function runAgentJob(jobFile) {
@@ -790,7 +804,7 @@ export async function runAgentJob(jobFile) {
   const slot = await acquireSlot(deadlineMs);
   if (!slot) {
     state.status = "error";
-    state.error = "Timed out waiting for one of the 4 local qwen4 slots";
+    state.error = `Timed out waiting for one of the ${MAX_SLOTS} local qwen4 slots`;
     saveState(jobFile, state);
     return state;
   }
@@ -832,6 +846,8 @@ export async function runAgentJob(jobFile) {
   const callSigLastFail = new Map();
   const ctx = { workspace: state.workspace, owns, allowList, filesChanged: state.filesChanged };
 
+  const jobPrefixHash = createHash("sha256").update(`agent:${state.jobId}`).digest("hex").slice(0, 16);
+
   try {
     for (let step = 1; step <= maxSteps; step++) {
       const midDisabled = await getLocalAiDisabledReason();
@@ -868,7 +884,7 @@ export async function runAgentJob(jobFile) {
           tokensPerSec: liveTps,
           summary: `${state.label}: ${state.lastAction}`,
         });
-      });
+      }, jobPrefixHash);
       const pTok = Number(resp.prompt_eval_count || 0);
       const cTok = Number(resp.eval_count || 0);
       totalPromptTok += pTok;
@@ -1009,7 +1025,7 @@ export async function runAgentJob(jobFile) {
     releaseSlot(slot.slotPath);
     state.durationMs = Date.now() - startMs;
     saveState(jobFile, state);
-    recordTelemetryFinish(host, state, totalPromptTok, totalCompTok, lastTps, state.durationMs);
+    await recordTelemetryFinish(host, state, totalPromptTok, totalCompTok, lastTps, state.durationMs);
   }
   return state;
 }

@@ -36,36 +36,15 @@ public static class UsageAggregator
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var list = new List<UsageRecord>();
-        DateTimeOffset? csvMin = null;
-        DateTimeOffset? csvMax = null;
 
         foreach (var r in rawRecords)
         {
             if (!string.IsNullOrEmpty(r.SourceId) && !seen.Add(r.SourceId))
                 continue;
             list.Add(r);
-
-            if (r.Tool == AiTool.Cursor && r.Provenance == DataProvenance.Exact && r.TotalTokens > 0)
-            {
-                if (csvMin == null || r.TimestampUtc < csvMin) csvMin = r.TimestampUtc;
-                if (csvMax == null || r.TimestampUtc > csvMax) csvMax = r.TimestampUtc;
-            }
         }
 
-        if (csvMin == null || csvMax == null) return list;
-
-        var minDate = csvMin.Value.UtcDateTime.Date;
-        var maxDate = csvMax.Value.UtcDateTime.Date;
-
-        return list.Where(r =>
-        {
-            if (r.Tool == AiTool.Cursor && (r.Provenance == DataProvenance.Estimated || r.TotalTokens == 0))
-            {
-                var d = r.TimestampUtc.UtcDateTime.Date;
-                return d < minDate || d > maxDate;
-            }
-            return true;
-        }).ToList();
+        return list;
     }
 
     public static bool IsInWindow(DateOnly recordLocalDate, DateOnly todayLocal, TimeWindow window) => window switch
@@ -523,10 +502,6 @@ public static class UsageAggregator
             (AiTool.LocalAide, _) => $"Exact from {reqs:N0} local runs",
             (AiTool.Antigravity, _) => $"Exact from {reqs:N0} Gemini/AG turns",
             (AiTool.GrokCli, _) => $"Exact from {reqs:N0} Grok usage turns",
-            (AiTool.Cursor, DataProvenance.Exact) when toks == 0 => $"{reqs:N0} real ops · import CSV for tokens",
-            (AiTool.Cursor, DataProvenance.Exact) => $"Exact from {reqs:N0} imported CSV rows",
-            (AiTool.Cursor, DataProvenance.Hybrid) => $"CSV exact + local DB ops ({reqs:N0})",
-            (AiTool.Cursor, DataProvenance.Estimated) => $"{reqs:N0} Cursor composer ops",
             _ => $"{reqs:N0} requests"
         };
     }

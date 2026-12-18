@@ -1,0 +1,12 @@
+{
+  "prompt-translator": {
+    "enabled": true,
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./prompt-translator/src/cli/hook-antigravity.mjs",
+        "timeout": 35
+      }
+    ]
+  }
+}

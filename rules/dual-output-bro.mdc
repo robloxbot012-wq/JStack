@@ -1,11 +1,22 @@
 ---
-description: Require /bro plain version on top plus full technical version for /plan, /grill-me, and /newproject.
+description: Require Plain (/bro) version on top plus Full Technical version for EVERY user question (including AskQuestion) and EVERY plan (including Cursor native Plan Mode / CreatePlan, /grill-me, and /newproject).
 alwaysApply: true
 ---
 
-# Dual Output (/bro + Full)
+# Dual Output (/bro + Full) — All Plans & All AI Questions
 
-Whenever `/plan`, `/grill-me`, or `/newproject` is active (including every GrillMe question and every plan, even under `/poteto-mode`), always output two versions in order:
+This rule applies to **every question you ask the user** (in `/grill-me`, `/newproject`, Cursor's `AskQuestion`, Antigravity's `ask_question`, or normal chat) and **every plan** (Cursor's native `/plan` mode via `CreatePlan` / `.cursor/plans/*.plan.md`, `/newproject`, or `implementation_plan.md`), even under `/poteto-mode`.
+
+Always provide **two versions in this exact order**:
 1. **Plain Version (`/bro`)** on top: everyday human language, zero technical jargon.
-2. **Full Technical Version** underneath: exact architecture, paths, and details.
-For plans, make `## Plain Version (/bro — No Jargon)` the first section and `## Full Technical Plan` the second.
+2. **Full Technical Version** underneath: exact architecture, terms, paths, and details.
+
+## Mandatory Format for `AskQuestion` / `ask_question` (Question AND Every Option)
+Do not rely only on prose outside the widget. Put **both versions inside the tool fields themselves**:
+- **Question / prompt field:**
+  `Plain (/bro): <jargon-free question>\n\nTechnical: <full technical question>`
+- **Every option label:**
+  `Plain (/bro): <everyday no-jargon explanation of what this choice does> — Technical: <exact technical terms>` (keeping `(Recommended)` at the very start of the recommended choice).
+
+## Mandatory Format for Cursor Native Plans (`CreatePlan` / `/plan`) & `/newproject`
+Make `## Plain Version (/bro — No Jargon)` the **first** section at the very top of the plan, and `## Full Technical Plan` the **second** section underneath.

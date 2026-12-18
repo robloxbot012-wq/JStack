@@ -19,7 +19,7 @@ public partial class ProvenanceBadge : UserControl
         {
             DataProvenance.Exact => ("✓", "Exact", "SignalLocal", "TintLocalBg", "Measured directly from local token logs or imported CSV."),
             DataProvenance.Estimated => ("~", "Est.", "SignalWarning", "TintWarningBg", "Estimated conservatively from local tracking database because provider does not store billing tokens locally."),
-            DataProvenance.Hybrid => ("◐", "Hybrid", "SignalCloud", "TintBlueBg", "Combines exact CSV/session rows with estimated local DB rows for uncovered dates."),
+            DataProvenance.Hybrid => ("◐", "Hybrid", "SignalCloud", "TintBlueBg", "Mix of measured local token logs and estimated entries."),
             _ => ("○", "None", "TextTertiary", "SurfaceControl", "No local data detected for this source.")
         };
 

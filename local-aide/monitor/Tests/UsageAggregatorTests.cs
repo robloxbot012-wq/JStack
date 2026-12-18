@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using LocalAideMonitor.Domain;
 using LocalAideMonitor.Models;
+using LocalAideMonitor.Services;
+using LocalAideMonitor.Views;
 using Xunit;
 
 namespace LocalAideMonitor.Tests;
@@ -50,27 +52,29 @@ public sealed class UsageAggregatorTests
     }
 
     [Fact]
-    public void CursorCsvOverride_SuppressesHeuristicRecordsInCsvDateRange()
+    public void Deduplicate_RemovesDuplicateSourceIds()
     {
-        var day1 = new DateTimeOffset(2026, 12, 14, 10, 0, 0, TimeSpan.Zero);
-        var day2 = new DateTimeOffset(2026, 12, 16, 10, 0, 0, TimeSpan.Zero);
-
+        var now = new DateTimeOffset(2026, 12, 16, 12, 0, 0, TimeSpan.Zero);
         var records = new[]
         {
-            new UsageRecord(day1, AiTool.Cursor, ModelFamily.Grok, "grok-4.7", "Grok 4.7", "proj", 5000, 10000, 1000, 1, null, 0.05m, DataProvenance.Estimated, "cur-db:1"),
-            new UsageRecord(day1.AddHours(1), AiTool.Cursor, ModelFamily.Claude, "claude-sonnet-4", "Claude Sonnet", "Cursor IDE", 1200, 8000, 300, 1, 0.02m, 0.02m, DataProvenance.Exact, "cursor-csv:1"),
-            new UsageRecord(day2, AiTool.Cursor, ModelFamily.Grok, "grok-4.7", "Grok 4.7", "proj", 4000, 5000, 800, 1, null, 0.03m, DataProvenance.Estimated, "cur-db:2")
+            new UsageRecord(now, AiTool.Antigravity, ModelFamily.Gemini, "gemini-4-neon", "Gemini 4 Neon", "proj", 100, 0, 50, 1, null, 0.01m, DataProvenance.Exact, "ag:dup"),
+            new UsageRecord(now, AiTool.Antigravity, ModelFamily.Gemini, "gemini-4-neon", "Gemini 4 Neon", "proj", 100, 0, 50, 1, null, 0.01m, DataProvenance.Exact, "ag:dup"),
+            new UsageRecord(now, AiTool.Antigravity, ModelFamily.Gemini, "gemini-4-neon", "Gemini 4 Neon", "proj", 200, 0, 50, 1, null, 0.02m, DataProvenance.Exact, "ag:unique")
         };
 
         var deduped = UsageAggregator.DeduplicateAndSuppressCursorOverrides(records);
         Assert.Equal(2, deduped.Count);
-        Assert.DoesNotContain(deduped, r => r.SourceId == "cur-db:1");
-        Assert.Contains(deduped, r => r.SourceId == "cursor-csv:1");
-        Assert.Contains(deduped, r => r.SourceId == "cur-db:2");
+        Assert.Contains(deduped, r => r.SourceId == "ag:dup");
+        Assert.Contains(deduped, r => r.SourceId == "ag:unique");
+    }
 
-        var snap = UsageAggregator.Aggregate(records, AppSettings.Default, day2.AddHours(2));
-        var cursorSummary = snap.ByWindow[TimeWindow.Days7].ToolSummaries.First(t => t.Tool == AiTool.Cursor);
-        Assert.Equal(DataProvenance.Hybrid, cursorSummary.Provenance);
+    [Fact]
+    public void DefaultCollectors_AndFilterLabels_ExcludeGrokAndCursor()
+    {
+        var collectors = CloudTelemetryCoordinator.CreateDefaultCollectors(new SettingsStore(System.IO.Path.GetTempPath()));
+        Assert.DoesNotContain(collectors, c => c.GetType().Name == "GrokCollector" || c.Name == "Grok CLI");
+        Assert.DoesNotContain(collectors, c => c.GetType().Name == "CursorCollector" || c.Name == "Cursor");
+        Assert.DoesNotContain(CloudView.ProviderFilterLabels, label => label == "Grok" || label == "Cursor");
     }
 
     [Fact]
