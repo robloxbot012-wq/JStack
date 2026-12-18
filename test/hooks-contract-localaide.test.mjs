@@ -217,36 +217,91 @@ describe("local-aide hook bindings x hosts (hosts.json)", () => {
       });
 
       if (byId.has("local-aide-read-guard")) {
-        it("local-aide-read-guard: fixture allow, >350L clamp to 200L, >512KB deny", async () => {
+        it("local-aide-read-guard (v5): fixture allow, >150L full deny, anti-chunked-read evasion, >512KB deny", async () => {
           const stateDir = mkTempDir(`jstack-read-${host.id}-`);
           const b = byId.get("local-aide-read-guard");
           const fx = loadFixture(host.id, "pre_tool-read");
 
           assertAllow(host.id, "pre_tool", await runBinding(b, fx, stateDir));
 
-          const clamped = await runBinding(b, setReadFile(host.id, fx, file500), stateDir);
-          const patch = extractRewrite(host.id, clamped);
-          if (host.id === "antigravity") {
-            assert.equal(patch.StartLine, 1);
-            assert.equal(patch.EndLine, 200);
-          } else {
-            assert.equal(patch.offset, 1);
-            assert.equal(patch.limit, 200);
-          }
+          // >150L full read -> deny to local_analyze
+          const deniedLarge = await runBinding(b, setReadFile(host.id, fx, file500), stateDir);
+          assertDeny(host.id, deniedLarge, /local_analyze/i);
 
-          const denied = await runBinding(b, setReadFile(host.id, fx, fileHuge), stateDir);
-          assertDeny(host.id, denied, /local_analyze/i);
+          // Anti-chunked-read evasion: 1st narrow read of >150L file passes, 2nd narrow read of same file without local LLM denies
+          const narrow1 = setReadFile(host.id, fx, file500);
+          if (host.id === "antigravity") {
+            narrow1.toolCall.args.StartLine = 1;
+            narrow1.toolCall.args.EndLine = 80;
+          } else {
+            narrow1.tool_input.offset = 1;
+            narrow1.tool_input.limit = 80;
+          }
+          assertAllow(host.id, "pre_tool", await runBinding(b, narrow1, stateDir));
+          const narrow2 = structuredClone(narrow1);
+          if (host.id === "antigravity") {
+            narrow2.toolCall.args.StartLine = 81;
+            narrow2.toolCall.args.EndLine = 160;
+          } else {
+            narrow2.tool_input.offset = 81;
+            narrow2.tool_input.limit = 80;
+          }
+          assertDeny(host.id, await runBinding(b, narrow2, stateDir), /chunked read evasion|local_analyze/i);
+
+          const deniedHuge = await runBinding(b, setReadFile(host.id, fx, fileHuge), stateDir);
+          assertDeny(host.id, deniedHuge, /local_analyze/i);
         });
       }
 
       if (byId.has("local-aide-write-guard")) {
-        it("local-aide-write-guard: fixture edit allow + >150L new source write deny", async () => {
+        it("local-aide-write-guard (v5): tiny edit allow, >40L edit deny, >2-hunk edit deny, >60L new source write deny", async () => {
           const stateDir = mkTempDir(`jstack-write-${host.id}-`);
           const b = byId.get("local-aide-write-guard");
           assertAllow(host.id, "pre_tool", await runBinding(b, loadFixture(host.id, "pre_tool-edit"), stateDir));
 
-          const denied = await runBinding(b, makeLargeWritePayload(host.id, join(bigDir, "new-mod.js"), bigWriteBody), stateDir);
+          // >60L new source write -> deny
+          const write75 = Array.from({ length: 75 }, (_, i) => `const line${i + 1} = ${i + 1};`).join("\n") + "\n";
+          const denied = await runBinding(b, makeLargeWritePayload(host.id, join(bigDir, "new-mod.js"), write75), stateDir);
           assertDeny(host.id, denied, /local_execute/i);
+
+          // >40L source edit -> deny
+          const edit50 = Array.from({ length: 50 }, (_, i) => `const e${i + 1} = ${i + 1};`).join("\n") + "\n";
+          const bigEdit = loadFixture(host.id, "pre_tool-edit");
+          if (host.id === "antigravity") {
+            bigEdit.toolCall = { id: "e1", name: "edit_file", args: { Path: join(bigDir, "mod.js"), Target: "x", Replacement: edit50 } };
+          } else {
+            bigEdit.tool_name = "Edit";
+            bigEdit.tool_input = { file_path: join(bigDir, "mod.js"), old_string: "x", new_string: edit50 };
+          }
+          assertDeny(host.id, await runBinding(b, bigEdit, stateDir), /local_execute/i);
+
+          // >2-hunk source edit -> deny
+          const multiEdit = loadFixture(host.id, "pre_tool-edit");
+          if (host.id === "antigravity") {
+            multiEdit.toolCall = {
+              id: "e2",
+              name: "edit_file",
+              args: {
+                Path: join(bigDir, "mod.js"),
+                Edits: [
+                  { Target: "a", Replacement: "b" },
+                  { Target: "c", Replacement: "d" },
+                  { Target: "e", Replacement: "f" },
+                ],
+              },
+            };
+          } else {
+            multiEdit.tool_name = "MultiEdit";
+            multiEdit.tool_input = {
+              file_path: join(bigDir, "mod.js"),
+              edits: [
+                { old_string: "a", new_string: "b" },
+                { old_string: "c", new_string: "d" },
+                { old_string: "e", new_string: "f" },
+              ],
+            };
+          }
+          assertDeny(host.id, await runBinding(b, multiEdit, stateDir), /local_execute/i);
         });
       }
 
@@ -277,8 +332,10 @@ describe("local-aide hook bindings x hosts (hosts.json)", () => {
           // Trivial command stays unwrapped
           assertAllow(host.id, "pre_tool", await runBinding(b, setShellCmd(host.id, fx, "echo hello"), stateDir));
 
-          // Build/test deny on all 4 hosts
+          // Build/test/diff deny on all 4 hosts (including chained commands and node --test)
           assertDeny(host.id, await runBinding(b, setShellCmd(host.id, fx, "npm test"), stateDir), /run_triage/i);
+          assertDeny(host.id, await runBinding(b, setShellCmd(host.id, fx, "Push-Location repo; node --test test/foo.test.mjs"), stateDir), /run_triage/i);
+          assertDeny(host.id, await runBinding(b, setShellCmd(host.id, fx, "cd repo && git diff HEAD~1"), stateDir), /local_analyze/i);
 
           // Uncapped file dump: rewrite_input on antigravity/cursor/claude, deny-redirect fallback on codex
           const dumpOut = await runBinding(b, setShellCmd(host.id, fx, "cat huge.log"), stateDir);
@@ -307,6 +364,23 @@ describe("local-aide hook bindings x hosts (hosts.json)", () => {
           const stage2 = await runBinding(b, makeSwarmPayload(host.id), stateDir);
           const patch = extractRewrite(host.id, stage2);
           assert.equal(patch.model, "Gemini 4 Carbon (High)");
+
+          // Antigravity invoke_subagent: Stage 1 denies on fresh conv, allows after local_agent start without corrupting Model enum
+          if (host.id === "antigravity") {
+            const freshState = mkTempDir("jstack-invoke-ag-");
+            const invPayload = loadFixture("antigravity", "pre_tool-shell");
+            invPayload.modelName = "Claude Opus 5.5 (High)";
+            invPayload.toolCall = {
+              id: "inv1",
+              name: "invoke_subagent",
+              args: { TypeName: "poteto-agent", Role: "Feature Builder", Prompt: "Investigate architecture race condition", Model: "inherit" },
+            };
+            assertDeny("antigravity", await runBinding(b, invPayload, freshState), /local_agent\(action="start"/i);
+            assertAllow("antigravity", "post_tool", await runBinding(tracker, makeLocalAgentStartPostPayload("antigravity"), freshState));
+            const invAllowed = await runBinding(b, invPayload, freshState);
+            assertAllow("antigravity", "pre_tool", invAllowed);
+            assert.equal(invAllowed.overwrite, undefined);
+          }
         });
       }
 

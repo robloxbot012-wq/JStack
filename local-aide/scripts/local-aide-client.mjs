@@ -884,9 +884,11 @@ export async function runLocalAide(input = {}) {
   }
 
   const initialBudgets = computeCallBudgets(input, "prompt", 0);
-  const localCmdTimeoutMs = initialBudgets.cacheShield
-    ? Math.max(3000, Math.min(12000, initialBudgets.syncCapMs - 3000))
-    : 60000;
+  const localCmdTimeoutMs = Number.isFinite(Number(input.commandTimeoutMs)) && Number(input.commandTimeoutMs) > 0
+    ? Number(input.commandTimeoutMs)
+    : initialBudgets.cacheShield
+      ? 45000
+      : 60000;
   const localFastOpTimeoutMs = initialBudgets.cacheShield
     ? Math.max(2000, Math.min(8000, initialBudgets.syncCapMs - 3000))
     : 20000;

@@ -111,7 +111,7 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.
           );
         }
 
-        if (/^\s*git\s+diff\b/i.test(cmdLine) && !/--(stat|name-only|name-status)\b/i.test(cmdLine)) {
+        if (/(?:^|[;&|]\s*)git\s+(?:-C\s+(?:"[^"]+"|\S+)\s+)?diff\b/i.test(cmdLine) && !/--(stat|name-only|name-status|shortstat)\b/i.test(cmdLine)) {
           if (!(await isOllamaReachable())) return emitAllow();
           return emitDeny(
             "Blocked `git diff`: Use local_analyze(mode=\"diff\", repoDir=..., staged=..., prompt=...) to summarize/review the diff with qwen4-35b-a3b:iq4xs.",
@@ -129,14 +129,11 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.
           );
         }
 
-        if (
-          /^\s*(dotnet\s+(build|test|publish)|npm\s+(test|install|i|ci|run\s+(test|build|lint))|yarn\s+(test|build|install)|pnpm\s+(test|build|install|i)|pytest|python3?\s+-m\s+(pytest|pip\s+install)|pip3?\s+install|cargo\s+(test|build)|go\s+test|mvn\b|gradle\b|gradlew\b|cmake\s+--build\b|make\b)/i.test(
-            cmdLine
-          )
-        ) {
+        const buildTestRx = /(?:^|[;&|]\s*(?:&\s*(?:'[^']+'|"[^"]+"|\$\w+|\S+)\s+)?)(?:dotnet\s+(?:build|test|publish)|(?:npm|yarn|pnpm)(?:\.cmd)?\s+(?:test|install|i|ci|run\s+(?:test|build|lint))|npx\s+(?:vitest|jest|tsc|eslint)|(?:node(?:\.exe)?\s+--test\b|--test\b)|(?:pytest|vitest|jest|ruff\s+check|eslint\b|tsc\b)|python3?(?:\.exe)?\s+-m\s+(?:pytest|pip\s+install)|-m\s+(?:pytest|pip\s+install)|pip3?\s+install|cargo\s+(?:test|build)|go\s+test|mvn\b|gradle\b|gradlew\b|cmake\s+--build\b|make\b)/i;
+        if (buildTestRx.test(cmdLine)) {
           if (!(await isOllamaReachable())) return emitAllow();
           return emitDeny(
-            "Blocked build/test/install command in raw shell: Use local_execute(mode=\"run_triage\", command=..., cwd=..., prompt=...) or local_execute(mode=\"test_fix_loop\", command=..., cwd=..., files=[...]) so qwen4-35b-a3b:iq4xs runs it and triages/fixes verbose output with minimal cloud tokens.",
+            "Blocked build/test/lint/install command in raw shell: Use local_execute(mode=\"run_triage\", command=..., cwd=..., prompt=...) or local_execute(mode=\"test_fix_loop\", command=..., cwd=..., files=[...]) so qwen4-35b-a3b:iq4xs runs it and triages/fixes verbose output with minimal cloud tokens.",
             toolName,
             cmdLine
           );

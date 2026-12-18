@@ -92,13 +92,14 @@ runHookMain(
   async (ev, { allow, rewriteInput, deny: emitDeny }) => {
     const args = ev.input || {};
     const toolLabel = ev.toolName || "subagent";
+    const isInvokeSubagent = /^invoke_subagent$/i.test(ev.toolName || "");
     const allowWithModel = (rewriteModel = null) => {
-      if (rewriteModel && ev.input) {
+      if (rewriteModel && ev.input && !isInvokeSubagent) {
         return rewriteInput(
           { model: rewriteModel },
           {
             tool: toolLabel,
-            target: String(args.name || args.description || "subagent"),
+            target: String(args.name || args.Role || args.description || "subagent"),
             reason: `Enforce one-tier-lower cloud worker model: ${rewriteModel}`,
           }
         );
@@ -111,9 +112,9 @@ runHookMain(
     }
 
     const cfg = loadConfig();
-    const rewriteModel = resolveLowerModel(ev, String(args.model || "").trim(), cfg);
+    const rewriteModel = resolveLowerModel(ev, String(args.model || args.Model || "").trim(), cfg);
 
-    const subType = String(args.subagent_type || ev.raw.subagent_type || "").trim().toLowerCase();
+    const subType = String(args.subagent_type || args.TypeName || ev.raw.subagent_type || "").trim().toLowerCase();
     if (/^(explore|research|browser|shell|firestore-rules-author|image-generator)$/i.test(subType)) {
       return allowWithModel(rewriteModel);
     }
@@ -148,8 +149,8 @@ runHookMain(
           );
         }
       } else {
-        const briefText = String(args.brief || args.prompt || args.description || "");
-        const workerName = String(args.name || "");
+        const briefText = String(args.brief || args.Prompt || args.prompt || args.description || "");
+        const workerName = String(args.name || args.Role || "");
         const isInfraRole = /^(monitor|narrator|verifier|reviewer)(-\d+)?$/i.test(workerName);
         if (!isInfraRole && briefText && TEDIOUS_LOCAL_RX.test(briefText) && !COMPLEX_CLOUD_RX.test(briefText)) {
           if (await isOllamaReachable()) {
