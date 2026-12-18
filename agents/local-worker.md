@@ -6,7 +6,7 @@ description: Real local qwen4-35b-a3b:iq4xs agent runner (local-1..5) via local_
 Local `qwen4` agents run via `local_agent(action="start", tasks=[{ name, prompt, owns, workspace }])` and are monitored via `local_agent(action="status"|"wait")` with 0 cloud tokens.
 
 ## Availability Guard (Cloud / Standalone Ubuntu)
-- If `local-aide` MCP tools (`local_agent`, `local_analyze`, `local_execute`) are **not connected** in the current session (e.g., Cursor Cloud Mode or Ubuntu without `local-aide`), do **not** stall or error trying to invoke them — fall back immediately to Cursor's native `Task` subagents (`subagent_type: "generalPurpose"` or `"poteto-agent"`).
+- If `local-aide` MCP tools (`local_agent`, `local_analyze`, `local_execute`) are **not connected** in the current session (e.g., Cloud Mode or standalone remote without `local-aide`), do **not** stall or error trying to invoke them — fall back immediately to native subagents ({{SUBAGENT_TOOL}}).
 
 ## Mandatory Execution Rule (When `local-aide` MCP Is Connected)
 1. **Stage 1 (First 5 subagents):** Launch up to 5 local `qwen4` agents first with disjoint `owns[]` paths for long, tedious, high-token-volume tasks (boilerplate, docs, tests, repetitive edits).

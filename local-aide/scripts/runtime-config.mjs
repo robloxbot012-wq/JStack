@@ -9,22 +9,40 @@ import { fileURLToPath } from "node:url";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const ROOT_DIR = resolve(__dirname, "..");
 export const PROD_STATE_DIR = join(ROOT_DIR, "state");
-export const STATE_DIR = process.env.LOCAL_AIDE_STATE_DIR
-  ? resolve(process.env.LOCAL_AIDE_STATE_DIR)
-  : PROD_STATE_DIR;
 export const CONFIG_PATH = join(ROOT_DIR, "config.json");
+const JSTACK_LOCAL_CONFIG_PATH = resolve(ROOT_DIR, "..", "jstack.local.json");
+
+function resolveConfiguredStateDir() {
+  if (process.env.LOCAL_AIDE_TEST === "1") return "";
+  try {
+    if (existsSync(CONFIG_PATH)) {
+      const cfg = JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
+      if (typeof cfg?.stateDir === "string" && cfg.stateDir.trim()) return resolve(cfg.stateDir.trim());
+    }
+  } catch {}
+  try {
+    if (existsSync(JSTACK_LOCAL_CONFIG_PATH)) {
+      const cfg = JSON.parse(readFileSync(JSTACK_LOCAL_CONFIG_PATH, "utf8"));
+      if (typeof cfg?.localAide?.stateDir === "string" && cfg.localAide.stateDir.trim()) {
+        return resolve(cfg.localAide.stateDir.trim());
+      }
+    }
+  } catch {}
+  return "";
+}
+
+export function resolveStateDir() {
+  if (process.env.LOCAL_AIDE_STATE_DIR) return resolve(process.env.LOCAL_AIDE_STATE_DIR);
+  return resolveConfiguredStateDir() || PROD_STATE_DIR;
+}
+
+export const STATE_DIR = resolveStateDir();
 
 export const DEFAULT_MODEL = "qwen4-35b-a3b:iq4xs";
 export const DEFAULT_OLLAMA_PORT = 11434;
 export const DEFAULT_MONITOR_PORT = 11435;
 export const DEFAULT_LAN_HOSTS = ["127.0.0.1", "192.168.137.1", "192.168.1.29"];
 export const ENDPOINT_CACHE_TTL_MS = 5000;
-
-export function resolveStateDir() {
-  return process.env.LOCAL_AIDE_STATE_DIR
-    ? resolve(process.env.LOCAL_AIDE_STATE_DIR)
-    : PROD_STATE_DIR;
-}
 
 export function isTestIsolated(overridePath = "") {
   if (process.env.LOCAL_AIDE_TEST !== "1") return false;

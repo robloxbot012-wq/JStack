@@ -110,6 +110,17 @@ export function getDefaultUserConfig() {
   };
 }
 
+function parseEnvStringArray(raw) {
+  if (!raw || typeof raw !== "string") return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((p) => typeof p === "string" && p)) {
+      return [...parsed];
+    }
+  } catch {}
+  return null;
+}
+
 function readJsonOptional(filePath) {
   try {
     if (!filePath || !existsSync(filePath)) return {};
@@ -275,11 +286,12 @@ export function loadRuntimeConfig(opts = {}) {
         ? Number(userCfg.metricsMaxBytes)
         : DEFAULT_METRICS_MAX_BYTES,
     graphifyDeltaCommand:
-      Array.isArray(userCfg.graphifyDeltaCommand) &&
+      parseEnvStringArray(process.env.PROMPT_TRANSLATOR_GRAPHIFY_DELTA_CMD) ||
+      (Array.isArray(userCfg.graphifyDeltaCommand) &&
       userCfg.graphifyDeltaCommand.length > 0 &&
       userCfg.graphifyDeltaCommand.every((part) => typeof part === "string" && part)
         ? [...userCfg.graphifyDeltaCommand]
-        : null,
+        : null),
     graphifyDeltaTimeoutMs:
       Number(userCfg.graphifyDeltaTimeoutMs) >= 200 ? Number(userCfg.graphifyDeltaTimeoutMs) : 3000,
     userConfigRaw: { ...defaults, ...userCfg },

@@ -26,7 +26,7 @@ Standalone `/poteto-mode`, `/grill-me`, `/arena`, and `/plan` remain unchanged.
    └─ Track B (/plan):  Research workspace & draft plan skeleton concurrently
         │
         ▼  (Synchronize: Arena synthesis feeds directly into native Plan)
-   Emit final plan via Cursor native Plan Mode (`CreatePlan`) / Antigravity `implementation_plan.md` → STOP for approval
+   Emit final plan via the host's native plan flow → STOP for approval
         │
         ▼
 4. Execute & Verify ──► Only after explicit user approval → verify real artifact
@@ -37,7 +37,7 @@ Standalone `/poteto-mode`, `/grill-me`, `/arena`, and `/plan` remain unchanged.
 - Never modify project files or run modifying commands before explicit user
   approval of the plan (clicking **Build / Approve** in Cursor's native Plan UI or approving `implementation_plan.md`).
 - Never finalize the plan before Arena's synthesis completes.
-- **In Cursor, always integrate with Cursor's native `/plan` mode (`SwitchMode` → `plan` + `CreatePlan`)** rather than creating a separate custom markdown plan file that bypasses Cursor's Plan UI.
+- **Always integrate with the host's native `/plan` flow** (interactive Plan UI or plan artifact) rather than bypassing approval.
 
 ---
 
@@ -47,7 +47,7 @@ Standalone `/poteto-mode`, `/grill-me`, `/arena`, and `/plan` remain unchanged.
 2. Adopt Poteto mode for the entire `/newproject` session: its Non-negotiables,
    Principles (read each leaf `principle-*` skill you apply before citing it),
    Autonomy rules, Subagents kickoff rule, and concise writing style.
-3. Open a progress checklist using **`TodoWrite`** in Cursor (or `update_steps` in Antigravity):
+3. Open a progress checklist ({{TODO_TOOL}}):
    - `Activate Poteto mode` (`in_progress`)
    - `Run Grill-Me design interview` (`pending`)
    - `Run Arena and Plan research simultaneously` (`pending`)
@@ -73,8 +73,8 @@ understanding:
   5. UX / interface / CLI / API surface
   6. Constraints (performance, security, deployment, budget, verification bar)
 - Resolve dependencies between decisions one by one.
-- **Ask questions one at a time** using Cursor's native **`AskQuestion`** tool (Antigravity: `ask_question`).
-- **Mandatory Dual Output (`/bro` + Full Technical) INSIDE `AskQuestion`:**
+- **Ask questions one at a time** ({{ASK_TOOL}}).
+- **Mandatory Dual Output (`/bro` + Full Technical) INSIDE EVERY question ({{ASK_TOOL}}):**
   Put **both versions inside the question AND inside every option**:
   - Question: `Plain (/bro): <everyday human language, zero jargon>\n\nTechnical: <exact technical question>`
   - Every option: `(Recommended) Plain (/bro): <jargon-free explanation> — Technical: <exact technical terms>`
@@ -119,8 +119,7 @@ Read `../arena/SKILL.md` (sibling inside JStack / JStack-Skills) in full.
    - Derive 3–6 concrete, gradeable rubric criteria for this project (kept for judging; candidates see only the grounding contract and task).
    - Assign isolated output paths under the temp/scratch directory (`candidate-1.md`, `candidate-2.md`, `candidate-3.md`, or separate git worktrees if prototyping runnable code).
 2. **Phase B (Fan out — same turn):**
-   - **Cursor:** Spawn all N parallel subagents (default 3) in one message via **`Task`** with `subagent_type: "poteto-agent"` and `run_in_background: true`, picking models from `arena runners` in `~/.cursor/rules/pstack-models.mdc` (default `claude-fable-5-2-high`, `claude-opus-5-5-high-fast`, `gemini-4-neon-xhigh`).
-   - **Antigravity:** Launch N parallel subagents via `invoke_subagent` (`TypeName: "poteto-agent"` when available, otherwise `"self"`).
+   - Spawn all N parallel candidates (default 3) via {{SUBAGENT_TOOL}} ({{BG_FLAG}}) using `poteto-agent` when supported, picking models from `arena runners` in `~/.cursor/rules/pstack-models.mdc` (default `claude-fable-5-2-high`, `claude-opus-5-5-high-fast`, `gemini-4-neon-xhigh`).
    - **Mandatory line 1 of every subagent prompt:**
      `Read <abs-path-to-poteto-mode-dir>/worker.md before anything else.`
      Include the absolute path to `poteto-mode/SKILL.md`, the grounding contract path, and the candidate's dedicated output path.
@@ -135,7 +134,7 @@ research and drafting track concurrently:
 2. Give brief verbal updates on research findings as you go.
 3. Draft the non-contested scaffolding of the plan (Goal Description, Constraints & Grounding, Workspace/Environment Baseline, and Verification harness baseline) in working notes, keeping architectural choices and Proposed Changes open for Arena's verdict.
 
-> **Synchronization Gate:** Do **not** call Cursor's `CreatePlan` (or write `implementation_plan.md` with `RequestFeedback: true`) until Track A completes synthesis.
+> **Synchronization Gate:** Do **not** finalize or submit the implementation plan until Track A completes synthesis.
 
 ### Convergence — Arena Feeds Directly into Native `/plan`
 
@@ -144,16 +143,11 @@ Mark `Run Arena and Plan research simultaneously` done and
 
 Once all Arena candidates complete (proceed with N-1 and note any dropout):
 
-1. **Arena Phase C (Cross-judge):** Spawn one read-only judge subagent (`Task` with `readonly: true` in Cursor using `arena cross-judge pool` from `~/.cursor/rules/pstack-models.mdc`; `invoke_subagent` `TypeName: "research"` in Antigravity) to score each candidate by path label against every rubric criterion and recommend a base.
+1. **Arena Phase C (Cross-judge):** Spawn one read-only judge subagent via {{SUBAGENT_TOOL}} (using `arena cross-judge pool` from `~/.cursor/rules/pstack-models.mdc`) to score each candidate by path label against every rubric criterion and recommend a base.
 2. **Arena Phase D (Pick a base):** Read every candidate end to end, score criterion by criterion against the rubric, compare with the cross-judge, and pick the base a future maintainer can extend most cleanly without breaking invariants.
-3. **Arena Phase E (Graft):** Walk each losing candidate once more for the 1–2 strongest ideas worth porting. Fold grafts into the chosen base coherently from first principles (do not paste mechanically). Note consensus if candidates converged; if they wildly diverged due to under-specification, clarify the missing branch with the user via `AskQuestion` before locking the plan.
+3. **Arena Phase E (Graft):** Walk each losing candidate once more for the 1–2 strongest ideas worth porting. Fold grafts into the chosen base coherently from first principles (do not paste mechanically). Note consensus if candidates converged; if they wildly diverged due to under-specification, clarify the missing branch with the user ({{ASK_TOOL}}) before locking the plan.
 4. **Emit the Final Plan using the Host's Native Plan Flow:**
-   - **Cursor (Native `/plan` integration):**
-     - If not already in Plan Mode and `SwitchMode` is available, switch to **`plan`** mode (or invoke Cursor's native **`CreatePlan`** tool directly).
-     - Pass the complete plan body to **`CreatePlan`** so Cursor renders its native interactive Plan card, saves `.cursor/plans/<slug>.plan.md`, and presents the native **Build / Approve** button to the user.
-     - *(Only if `CreatePlan` is unavailable in the current Cursor surface, write `.cursor/plans/<slug>.plan.md` and present the concise approval prompt.)*
-   - **Antigravity:**
-     - Use `write_file` to `<Artifact Directory>/implementation_plan.md` with `ArtifactMetadata: { UserFacing: true, RequestFeedback: true, Summary: "..." }`.
+   - Use the host's native plan mechanism (Plan UI, `implementation_plan.md` artifact, or markdown plan file) and present a clear approval gate before editing project files.
    - **Mandatory Dual Output (`/bro` + Full Technical) inside the Plan:**
      - `## Plain Version (/bro — No Jargon)` as the **first** section at the very top: explain what we're building, the key choices made, and what changes in plain human language with zero technical jargon.
      - `## Full Technical Plan` underneath containing:
@@ -180,18 +174,17 @@ Only after the user explicitly approves the plan:
    - **Cursor Cloud Mode:** Follow Cursor's built-in `walkthrough-artifacts` skill when UI/visual demos apply, and include a concise verification summary in chat.
    - **Cursor Local / Ubuntu:** Report a concise verification summary with exact commands and pass/fail evidence in chat.
    - **Antigravity:** Create `<Artifact Directory>/walkthrough.md` (`UserFacing: true`, `RequestFeedback: false`).
-5. Mark all checklist items done in `TodoWrite` (Cursor) / `update_steps` (Antigravity).
+5. Mark all checklist items done ({{TODO_TOOL}}).
 
 ---
 
-## Dual-Host Tool Mapping (Cursor Native ↔ Antigravity)
+## Host Tool Mapping
 
-| Capability | Cursor (Local, Ubuntu, Cloud) | Antigravity |
-|---|---|---|
-| **Plan Mode (`/plan`)** | Native Plan Mode (`SwitchMode` → `plan` + `CreatePlan` → `.cursor/plans/*.plan.md`) | `<Artifact Directory>/implementation_plan.md` (`RequestFeedback: true`) |
-| **User Interview (`/grill-me`)** | `AskQuestion` | `ask_question` |
-| **Parallel Subagents (`/arena`)** | `Task` (`subagent_type: "poteto-agent"`, `run_in_background: true`) | `invoke_subagent` (`TypeName: "poteto-agent"` / `"self"`) |
-| **Cross-Judge** | `Task` (`readonly: true`, cross-vendor model from `pstack-models.mdc`) | `invoke_subagent` (`TypeName: "research"`) |
-| **Progress Checklist** | `TodoWrite` | `update_steps` |
-| **Scratch / Grounding** | OS temp dir (`/tmp/jstack-newproject/`) | `<Artifact Directory>/scratch/` |
-| **Verification Proof** | Native `walkthrough-artifacts` (Cloud) / concise evidence summary | `<Artifact Directory>/walkthrough.md` |
+| Capability | This Host |
+|---|---|
+| **User Interview (`/grill-me`)** | {{ASK_TOOL}} |
+| **Parallel Subagents (`/arena`)** | {{SUBAGENT_TOOL}} ({{BG_FLAG}}) |
+| **Progress Checklist** | {{TODO_TOOL}} |
+| **Focus Updates** | {{FOCUS_TOOL}} |
+| **Scratch / Grounding** | Temp dir or artifact scratch dir |
+| **Verification Proof** | Real-artifact verification summary or walkthrough artifact |

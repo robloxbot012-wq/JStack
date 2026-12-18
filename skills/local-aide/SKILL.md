@@ -63,6 +63,6 @@ description: Full reference manual for local-aide MCP tools, /swarm Stage 1-2 ro
 - **Behavior**: During lockouts, all calls automatically route to cloud. Do not attempt to force local execution.
 
 ## 4. Troubleshooting
-- **Stalls**: If `local_analyze` hangs, check `C:\Users\Jaydon\local-aide\state\usage.log`.
+- **Stalls**: If `local_analyze` hangs, check `{{LOCAL_AIDE_STATE_DIR}}\usage.log`.
 - **Graph Stale**: Run `graphify-auto-update.ps1 -Mode update-if-stale` after major edits.
 - **Opt-out**: Use `/local-aide` to disable local-aide for the current session.
