@@ -100,14 +100,72 @@ function createDirLink(target, linkPath) {
   symlinkSync(target, linkPath, process.platform === "win32" ? "junction" : "dir");
 }
 
-function movePathSafe(from, to) {
-  mkdirSync(dirname(to), { recursive: true });
+function dirHasAnyFiles(dir) {
+  const st = lstatOrNull(dir);
+  if (!st) return false;
+  if (!st.isDirectory() || st.isSymbolicLink()) return true;
+  for (const ent of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, ent.name);
+    if (ent.isSymbolicLink() || !ent.isDirectory()) return true;
+    if (dirHasAnyFiles(p)) return true;
+  }
+  return false;
+}
+
+function removeContentsKeepLockedEmptyDirs(dir, locked = []) {
+  const st = lstatOrNull(dir);
+  if (!st) return locked;
+  if (st.isSymbolicLink()) {
+    removeLinkOnly(dir);
+    return locked;
+  }
+  if (!st.isDirectory()) {
+    unlinkSync(dir);
+    return locked;
+  }
+  for (const ent of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, ent.name);
+    if (ent.isSymbolicLink()) {
+      removeLinkOnly(p);
+    } else if (ent.isDirectory()) {
+      removeContentsKeepLockedEmptyDirs(p, locked);
+    } else {
+      unlinkSync(p);
+    }
+  }
   try {
-    renameSync(from, to);
+    rmdirSync(dir);
   } catch (err) {
-    if (err?.code !== "EXDEV") throw err;
-    cpSync(from, to, { recursive: true, verbatimSymlinks: true });
-    rmSync(from, { recursive: true, force: true });
+    if (RETRY_CODES.has(err?.code)) locked.push(dir);
+    else throw err;
+  }
+  return locked;
+}
+
+function movePathSafe(from, to, { allowLockedEmptyStub = false } = {}) {
+  mkdirSync(dirname(to), { recursive: true });
+  for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
+    try {
+      renameSync(from, to);
+      return { lockedEmptyDirs: [] };
+    } catch (err) {
+      if (err?.code === "EXDEV") break;
+      if (!RETRY_CODES.has(err?.code)) throw err;
+      if (attempt < RETRY_DELAYS_MS.length) {
+        sleepSync(RETRY_DELAYS_MS[attempt]);
+      }
+    }
+  }
+  cpSync(from, to, { recursive: true, verbatimSymlinks: true });
+  try {
+    rmSync(from, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    return { lockedEmptyDirs: [] };
+  } catch (err) {
+    if (allowLockedEmptyStub && RETRY_CODES.has(err?.code)) {
+      const lockedEmptyDirs = removeContentsKeepLockedEmptyDirs(from);
+      return { lockedEmptyDirs };
+    }
+    throw err;
   }
 }
 
@@ -257,7 +315,7 @@ function queryPipEditableLocation(pythonExe, pkg = "graphifyy") {
 }
 
 function installPipEditable(pythonExe, targetPath) {
-  const res = spawnSync(pythonExe, ["-m", "pip", "install", "-e", targetPath, "--no-deps", "--no-build-isolation"], {
+  const res = spawnSync(pythonExe, ["-m", "pip", "install", "-e", targetPath, "--no-deps"], {
     encoding: "utf8",
     windowsHide: true,
   });
@@ -388,13 +446,21 @@ export function planHost(hostId, hostsDoc, localCfg, opts = {}) {
     for (const name of ANTIGRAVITY_RETIRE_PLUGINS) {
       const from = resolve(join(home, "config", "plugins", name));
       if (lstatOrNull(from)) {
-        ops.push({ kind: "move", from, toRelBackup: join("retired", "plugins", name) });
+        if (dirHasAnyFiles(from)) {
+          ops.push({ kind: "move", from, toRelBackup: join("retired", "plugins", name) });
+        } else {
+          ops.push({ kind: "remove-empty-stub", path: from });
+        }
       }
     }
     for (const name of ANTIGRAVITY_RETIRE_SKILLS) {
       const from = resolve(join(home, "config", "skills", name));
       if (lstatOrNull(from)) {
-        ops.push({ kind: "move", from, toRelBackup: join("retired", "skills", name) });
+        if (dirHasAnyFiles(from)) {
+          ops.push({ kind: "move", from, toRelBackup: join("retired", "skills", name) });
+        } else {
+          ops.push({ kind: "remove-empty-stub", path: from });
+        }
       }
     }
   }
@@ -429,7 +495,7 @@ export function planHost(hostId, hostsDoc, localCfg, opts = {}) {
   const registry = [];
   let pip = null;
   if (hostId === "antigravity" && !sandbox) {
-    const desiredMonitor = `${join(repoRoot, "local-aide", "monitor", "dist", "LocalAideMonitor.exe")} --minimized`;
+    const desiredMonitor = `"${join(repoRoot, "local-aide", "monitor", "dist", "LocalAideMonitor.exe")}" --minimized`;
     const curMonitor = queryRegRunMonitor();
     if (curMonitor === null || curMonitor.toLowerCase() !== desiredMonitor.toLowerCase()) {
       registry.push({
@@ -518,8 +584,23 @@ export function applyPlan(planResult) {
 
     if (op.kind === "move") {
       const dst = join(backupDir, op.toRelBackup);
-      movePathSafe(op.from, dst);
+      const res = movePathSafe(op.from, dst, { allowLockedEmptyStub: true });
+      if (res.lockedEmptyDirs.length > 0) {
+        warnings.push(
+          `Emptied locked legacy dir ${op.from} (backed up to ${dst}); close host and re-run install to remove empty stub(s).`
+        );
+      }
       recordedOps.push({ kind: "move", from: op.from, toRelBackup: op.toRelBackup });
+      continue;
+    }
+
+    if (op.kind === "remove-empty-stub") {
+      if (lstatOrNull(op.path) && !dirHasAnyFiles(op.path)) {
+        const locked = removeContentsKeepLockedEmptyDirs(op.path);
+        if (locked.length > 0) {
+          warnings.push(`Empty legacy dir stub still locked by running host: ${op.path}`);
+        }
+      }
       continue;
     }
 
@@ -616,8 +697,20 @@ export function rollbackHost(hostId, localCfg, opts = {}) {
     if (op.kind === "move") {
       const src = join(backupDir, op.toRelBackup);
       if (lstatOrNull(src)) {
-        if (lstatOrNull(op.from)) rmSync(op.from, { recursive: true, force: true });
-        movePathSafe(src, op.from);
+        let removedExisting = true;
+        if (lstatOrNull(op.from)) {
+          try {
+            rmSync(op.from, { recursive: true, force: true });
+          } catch (err) {
+            if (!RETRY_CODES.has(err?.code)) throw err;
+            removedExisting = false;
+          }
+        }
+        if (removedExisting) {
+          movePathSafe(src, op.from);
+        } else {
+          cpSync(src, op.from, { recursive: true, force: true, verbatimSymlinks: true });
+        }
       }
       continue;
     }

@@ -50,7 +50,7 @@ description: Full reference manual for local-aide MCP tools, /swarm Stage 1-2 ro
 ### Environments
 - **ServerPC (Windows Local)**: Auto-detects `127.0.0.1:11434` (`llama-router.mjs` -> native C++ `llama-server.exe` on `127.0.0.1:11436`, 5 unified-KV slots).
 - **Non-ServerPC (LAN / Remote)**: Uses local SHA256 cache first, then direct LAN host (`192.168.137.1` / `192.168.1.29`) or authenticated HTTPS Cloudflare tunnel (`LOCAL_AIDE_URL` + `LOCAL_AIDE_TOKEN`).
-- **Cursor Cloud Mode / Standalone Ubuntu**: `local-aide` MCP is intentionally omitted from `JStack-Skills`; when `local_*` tools are absent, fall back directly to native Cursor tools and `Task` subagents.
+- **Cloud Mode / No Local MCP**: When `local_*` tools are absent, fall back directly to native host tools and {{SUBAGENT_TOOL}}.
 
 ### Cache-Shield & Anti-Hang
 - **Hard Caps**: 60s (single), 90s (multi-file).
