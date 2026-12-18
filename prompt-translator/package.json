@@ -17,6 +17,7 @@
     "doctor": "node src/cli/main.mjs doctor",
     "eval": "node src/cli/main.mjs eval",
     "eval:dry": "node src/cli/main.mjs eval --dry-run",
+    "eval:terms": "node test/scripts/run-term-eval.mjs",
     "install:hooks": "node src/cli/main.mjs install",
     "uninstall:hooks": "node src/cli/main.mjs uninstall"
   }

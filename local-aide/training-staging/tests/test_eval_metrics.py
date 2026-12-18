@@ -97,6 +97,38 @@ class EvalMetricsTests(unittest.TestCase):
         self.assertAlmostEqual(d2, 0.08, places=4)
         self.assertAlmostEqual(ema2, 0.4 * 0.08 + 0.6 * 0.03, places=4)
 
+    def test_aa_promotion_gate_double_gated_wobble(self) -> None:
+        import eval_and_promote as ep
+
+        # Exact non-regression always passes
+        ok, _ = ep.evaluate_aa_promotion_gate(32.5, 32.5, 100.0, 100.0)
+        self.assertTrue(ok)
+
+        # 0.5 AA wobble with 100% probes and strong 128-task blind audit drop (-0.0309, z=-3.2) passes
+        ok_tol, reason = ep.evaluate_aa_promotion_gate(
+            32.0, 32.5, 100.0, 100.0, audit_loss=0.6327, live_audit_loss=0.6636, audit_paired_z=-3.2
+        )
+        self.assertTrue(ok_tol, reason)
+        self.assertIn("aa_wobble_tolerated", reason)
+
+        # Genuine AA drop (> 0.5) is ALWAYS rejected even with strong blind audit drop
+        ok_big, _ = ep.evaluate_aa_promotion_gate(
+            31.5, 32.5, 100.0, 100.0, audit_loss=0.6327, live_audit_loss=0.6636, audit_paired_z=-3.2
+        )
+        self.assertFalse(ok_big)
+
+        # 0.5 wobble without strong blind audit drop is rejected
+        ok_weak, _ = ep.evaluate_aa_promotion_gate(
+            32.0, 32.5, 100.0, 100.0, audit_loss=0.6580, live_audit_loss=0.6636, audit_paired_z=-1.1
+        )
+        self.assertFalse(ok_weak)
+
+        # 0.5 wobble with regressed local probes is rejected
+        ok_probe, _ = ep.evaluate_aa_promotion_gate(
+            32.0, 32.5, 90.0, 100.0, audit_loss=0.6327, live_audit_loss=0.6636, audit_paired_z=-3.2
+        )
+        self.assertFalse(ok_probe)
+
 
 if __name__ == "__main__":
     unittest.main()

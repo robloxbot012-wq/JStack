@@ -353,7 +353,11 @@ def evaluate_testing_loss(
     return summary, round(time.time() - t0, 1)
 
 
-def _load_metrics_state(metrics_path: Path, active_model_path: Path) -> Dict[str, Any]:
+def _load_metrics_state(
+    metrics_path: Path,
+    active_model_path: Path,
+    expected_schema_version: int = 2,
+) -> Dict[str, Any]:
     state: Dict[str, Any] = {
         "round": 0,
         "globalStep": 0,
@@ -398,7 +402,12 @@ def _load_metrics_state(metrics_path: Path, active_model_path: Path) -> Dict[str
     if active_model_path.is_file():
         try:
             am = json.loads(active_model_path.read_text(encoding="utf-8-sig"))
-            if am.get("testingLoss") is not None and state.get("liveTestingLoss") is None:
+            am_schema = int(am.get("evalSchemaVersion", 1) or 1)
+            if (
+                am_schema == int(expected_schema_version)
+                and am.get("testingLoss") is not None
+                and state.get("liveTestingLoss") is None
+            ):
                 state["liveTestingLoss"] = float(am["testingLoss"])
         except Exception:
             pass
@@ -441,13 +450,13 @@ def run_continuous(args: argparse.Namespace) -> int:
     adapters_dir.mkdir(parents=True, exist_ok=True)
 
     run_start_ts = time.time()
+    eval_schema_version = int(cfg.get("eval_schema_version", 2))
     prev_status = read_status(str(status_path))
-    metrics = _load_metrics_state(metrics_path, active_model_path)
+    metrics = _load_metrics_state(metrics_path, active_model_path, expected_schema_version=eval_schema_version)
     qwen_tags, active_digest, prev_freed_gb = _get_live_status_extras(cfg)
     if metrics.get("diskFreedGb", 0.0) < prev_freed_gb:
         metrics["diskFreedGb"] = prev_freed_gb
 
-    eval_schema_version = int(cfg.get("eval_schema_version", 2))
     eval_max_seq_len = int(cfg.get("eval_max_seq_len", 1024))
     fresh_eval_size = int(cfg.get("fresh_eval_size", 32))
     eval_cat_weights = cfg.get("eval_category_weights") or eval_metrics.DEFAULT_CATEGORY_WEIGHTS
@@ -681,11 +690,12 @@ def run_continuous(args: argparse.Namespace) -> int:
     test_tensors = prepare_frozen_test_tensors(test_rows, tokenizer, eval_max_seq_len)
     audit_tensors = prepare_frozen_test_tensors(audit_rows, tokenizer, eval_max_seq_len)
 
-    if (
+    need_v2_baseline = (
         metrics.get("baseTestingLoss") is None
         or metrics.get("liveTestingLoss") is None
         or not metrics.get("liveTaskLosses")
-    ):
+    )
+    if need_v2_baseline:
         update_status(
             status_path,
             stage="evaluating",
@@ -708,10 +718,9 @@ def run_continuous(args: argparse.Namespace) -> int:
         )
         if metrics.get("baseTestingLoss") is None:
             metrics["baseTestingLoss"] = t_loss
-        if metrics.get("liveTestingLoss") is None:
-            metrics["liveTestingLoss"] = t_loss
-        if metrics.get("bestTestingLoss") is None:
-            metrics["bestTestingLoss"] = t_loss
+        # Always anchor live & best to the measured v2 loss of the currently loaded live weights
+        metrics["liveTestingLoss"] = t_loss
+        metrics["bestTestingLoss"] = t_loss
         metrics["microTestingLoss"] = base_summary.micro_loss
         metrics["testingLossCi95"] = base_summary.ci95
         metrics["testingLossCategories"] = base_summary.to_status_categories()
@@ -720,6 +729,21 @@ def run_continuous(args: argparse.Namespace) -> int:
         if not metrics["testingLossHistory"]:
             metrics["testingLossHistory"] = [t_loss]
             metrics["testingLossStepIndices"] = [max(0, len(metrics["lossHistory"]) - 1)]
+        _atomic_write_json(metrics_path, metrics)
+    elif (
+        metrics.get("liveTestingLoss") is not None
+        and (
+            metrics.get("bestTestingLoss") is None
+            or float(metrics["bestTestingLoss"]) < float(metrics["liveTestingLoss"]) - 1e-6
+        )
+    ):
+        # Process starts from live weights (best_cpu_sd == live); bestTestingLoss cannot start below liveTestingLoss
+        log(
+            f"Re-anchoring stale bestTestingLoss ({metrics.get('bestTestingLoss')}) to loaded liveTestingLoss "
+            f"({float(metrics['liveTestingLoss']):.4f}) at session start."
+        )
+        metrics["bestTestingLoss"] = float(metrics["liveTestingLoss"])
+        metrics["bestTaskLosses"] = dict(metrics.get("liveTaskLosses") or {})
         _atomic_write_json(metrics_path, metrics)
 
     if (
@@ -792,6 +816,7 @@ def run_continuous(args: argparse.Namespace) -> int:
     test_step_indices: List[int] = list(metrics.get("testingLossStepIndices", []))
 
     round_counter_session = 0
+    prev_round_restored = False
     prefetch_pool: Optional[ThreadPoolExecutor] = ThreadPoolExecutor(max_workers=1) if prefetch_enabled else None
     prefetch_future: Optional[Future] = None
     prefetched_round_num: Optional[int] = None
@@ -1190,7 +1215,7 @@ def run_continuous(args: argparse.Namespace) -> int:
                 round_steps=steps_this_round,
                 reuse=gold_reuse_fraction,
                 chunk_epochs=chunk_epochs,
-                restored=False,
+                restored=prev_round_restored,
                 is_baseline=False,
             )
             eff_sigma_floor = max(fit_cfg.sigma_floor, float(anchor_summary.paired_se or 0.0))
@@ -1213,6 +1238,7 @@ def run_continuous(args: argparse.Namespace) -> int:
                 restored_this_round = True
                 base_lr = max(min_lr, base_lr * lr_decay)
                 log(f"Observe-mode overfit guard: restored best PEFT weights & decayed LR -> {base_lr:.2e}")
+            prev_round_restored = restored_this_round
 
             gd_str = f"{fit_verdict.signals.gap_delta:+.3f}" if fit_verdict.signals.gap_delta is not None else "n/a"
             log(

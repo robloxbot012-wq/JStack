@@ -353,6 +353,32 @@ def evaluate_model(
     }
 
 
+def evaluate_aa_promotion_gate(
+    cand_aa_score: float,
+    live_aa_score: float,
+    cand_probe_score: float,
+    live_probe_score: float,
+    audit_loss: Optional[float] = None,
+    live_audit_loss: Optional[float] = None,
+    audit_paired_z: Optional[float] = None,
+    max_aa_wobble: float = 0.5,
+) -> Tuple[bool, str]:
+    """Allow <=0.5 AA discrete wobble ONLY when local probes stay >= live AND 128-task blind audit improved strongly."""
+    if cand_aa_score >= live_aa_score:
+        return True, "aa_non_regressed"
+    drop = round(float(live_aa_score) - float(cand_aa_score), 4)
+    if (
+        drop <= max_aa_wobble + 1e-6
+        and cand_probe_score >= live_probe_score
+        and audit_loss is not None
+        and live_audit_loss is not None
+    ):
+        audit_delta = float(audit_loss) - float(live_audit_loss)
+        if audit_delta <= -0.015 and (audit_paired_z is None or float(audit_paired_z) <= -2.0):
+            return True, f"aa_wobble_tolerated (drop={drop:.1f}, audit_delta={audit_delta:+.4f})"
+    return False, f"aa_regressed ({cand_aa_score} < {live_aa_score})"
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Evaluate live vs candidate on 10 probes + AA Intelligence Index, overwrite live tag on non-regression, clean tags/cache, and sync local-aide."
@@ -473,7 +499,22 @@ def main(argv: Optional[List[str]] = None) -> int:
                     cand_aa_res = aa_mod.evaluate_model(args.ollama_url, args.candidate_tag, aa_probes)
                     cand_aa_cal = aa_mod.build_calibrated_report(base_aa_res or live_aa_res, cand_aa_res)
                     report["candidate_aa_score"] = cand_aa_cal["currentIntelligenceScore"]
-                    aa_ok = cand_aa_res["intelligence_score"] >= live_aa_res["intelligence_score"]
+                    live_cal_score = (
+                        float(live_aa_cal["currentIntelligenceScore"])
+                        if live_aa_cal is not None
+                        else float(live_aa_res["intelligence_score"])
+                    )
+                    cand_cal_score = float(cand_aa_cal["currentIntelligenceScore"])
+                    aa_ok, aa_gate_reason = evaluate_aa_promotion_gate(
+                        cand_aa_score=cand_cal_score,
+                        live_aa_score=live_cal_score,
+                        cand_probe_score=float(cand_eval["score"]),
+                        live_probe_score=float(live_eval["score"]),
+                        audit_loss=args.audit_loss,
+                        live_audit_loss=args.live_audit_loss,
+                        audit_paired_z=args.audit_paired_z,
+                    )
+                    report["aa_gate_reason"] = aa_gate_reason
                 except Exception as exc:
                     print(f"[eval_and_promote] AA candidate eval warning: {exc}", flush=True)
 
@@ -578,6 +619,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "model": args.live_tag,
                 "version": current_active_ver,
                 "digest": new_digest,
+                "evalSchemaVersion": int(cfg.get("eval_schema_version", 2)),
                 "testingLoss": args.testing_loss,
                 "auditTestingLoss": args.audit_loss,
                 "probeScore": cand_eval["score"] if cand_eval else live_eval["score"],

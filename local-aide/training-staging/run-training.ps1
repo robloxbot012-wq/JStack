@@ -611,6 +611,7 @@ function Update-ContinuousMetricsAfterEval([bool]$Promoted, $NewTestingLoss, [in
                 $ht["bestTestingLoss"] = [double]$NewTestingLoss
             }
             $ht["worseStreak"] = 0
+            $ht["fit"] = $null
             $ht["promotedCount"] = ([int]$ht["promotedCount"]) + $DeltaPromoted
         } else {
             if ($null -ne $ht["liveTestingLoss"]) {
@@ -620,6 +621,8 @@ function Update-ContinuousMetricsAfterEval([bool]$Promoted, $NewTestingLoss, [in
                 $ht["bestTaskLosses"] = $ht["liveTaskLosses"]
             }
             $ht["worseStreak"] = 0
+            # Clear FitController rolling window so reloading live weights never looks like an overfitting jump
+            $ht["fit"] = $null
         }
         $tmp = "$ContinuousMetricsFile.tmp"
         [System.IO.File]::WriteAllText($tmp, ($ht | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
