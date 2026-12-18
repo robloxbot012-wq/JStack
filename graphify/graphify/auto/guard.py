@@ -14,7 +14,7 @@ from graphify.auto.seed import graphify_cli_prefix
 from graphify.auto.models import AutoConfig, HookDecision, NormalizedHookEvent
 
 _ALLOW_PATH_RX = re.compile(
-    r"(^|/)(?:users|home|root)/[^/]+/(\.?local-aide|\.gemini|\.cursor|\.agents)/"
+    r"(^|/)(?:users|home|root)/[^/]+/(\.?local-aide|\.gemini|\.cursor|\.agents|\.claude|\.codex)/"
     r"|(^|/)(skills|rules|agents|brain|artifacts|docs|references|notes|\.github)/"
     r"|(^|/)(skill|agents|claude|readme|changelog|contributing|plan|walkthrough|task)\.md$"
     r"|\.(mdc|md|txt|json|toml|yaml|yml|ini|cfg|env|lock)$",
@@ -69,6 +69,14 @@ def _extract_grep_query(args: dict[str, Any]) -> str:
         if isinstance(val, str) and val.strip():
             return val.strip()
     return ""
+
+
+def _read_retry_hint(event: NormalizedHookEvent, rel: str) -> str:
+    if event.host == "claude":
+        return f"Re-call {event.tool_name} with a narrow offset/limit range for the exact symbol you need"
+    if event.host == "codex":
+        return f"Print only the lines you need (e.g. `sed -n 'START,ENDp' {rel}`)"
+    return f"Re-call {event.tool_name} with a narrow StartLine/EndLine range for the exact symbol you need"
 
 
 def evaluate_tool_guard(
@@ -143,7 +151,7 @@ def evaluate_tool_guard(
         reason = (
             f"Graph-first token guard: '{rel}' ({line_note} lines) is already indexed in graphify-out/. "
             f"Symbols: {outline}. "
-            f"Re-call {event.tool_name} with a narrow StartLine/EndLine range for the exact symbol you need, "
+            f"{_read_retry_hint(event, rel)}, "
             f"or run `{prefix} outline {rel}` / `{prefix} callers <NAME>`."
         )
         return HookDecision(kind="deny", reason=reason)

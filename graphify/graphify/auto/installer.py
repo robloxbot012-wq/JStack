@@ -18,6 +18,7 @@ from graphify.auto.config import (
     write_text_atomic_stdlib,
 )
 from graphify.auto.guardrails import evaluate_repo
+from graphify.auto.pending_delta import claim_pending_delta
 
 HOOK_MARKER = "--auto-graphify-hook"
 PLUGIN_NAME = "auto-graphify"
@@ -417,6 +418,15 @@ def cli_uninstall_auto(argv: list[str]) -> None:
         print(f"[auto-graphify] {act}")
 
 
+def _flag_value(argv: list[str], flag: str) -> str | None:
+    for i, tok in enumerate(argv):
+        if tok == flag and i + 1 < len(argv):
+            return argv[i + 1]
+        if tok.startswith(flag + "="):
+            return tok.split("=", 1)[1]
+    return None
+
+
 def cli_auto_command(argv: list[str]) -> None:
     sub = argv[0].strip().lower() if argv else "status"
     rest = argv[1:]
@@ -468,6 +478,12 @@ def cli_auto_command(argv: list[str]) -> None:
         return
 
     if sub == "delta":
+        if _flag_value(rest, "--workspace") is not None or _flag_value(rest, "--host") is not None:
+            # Claim the delta a host's turn hook could not inject (Cursor -> turn_context); prints it or nothing.
+            text = claim_pending_delta(_flag_value(rest, "--workspace") or os.getcwd(), _flag_value(rest, "--host") or "cursor")
+            if text:
+                print(text)
+            return
         out_dir = graphify_out_dir(target_path)
         latest = out_dir / ".auto_latest_delta.md"
         if latest.is_file():
@@ -476,5 +492,5 @@ def cli_auto_command(argv: list[str]) -> None:
             print("[auto-graphify] no delta recorded yet.")
         return
 
-    print("Usage: graphify auto <status|seed|delta|refresh> [path] [--json] [--force]", file=sys.stderr)
+    print("Usage: graphify auto <status|seed|delta|refresh> [path] [--json] [--force] | auto delta --workspace DIR --host cursor", file=sys.stderr)
     sys.exit(1)

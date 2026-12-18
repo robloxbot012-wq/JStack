@@ -20,7 +20,7 @@ def _ultra_fast_mid_turn_exit(argv: list[str]) -> bool:
     is_pre_inv = False
     for i, tok in enumerate(argv):
         if tok == "--host" and i + 1 < len(argv):
-            is_ag = argv[i + 1].strip().lower() != "cursor"
+            is_ag = argv[i + 1].strip().lower() not in ("cursor", "claude", "codex")
         elif tok == "--event" and i + 1 < len(argv):
             is_pre_inv = argv[i + 1].strip().lower() in ("preinvocation", "turn_start")
     if not (is_ag and is_pre_inv):
@@ -66,18 +66,25 @@ from graphify.auto.dirty import check_dirty, enqueue_pending_drop, is_rebuild_lo
 from graphify.auto.git_exclude import ensure_git_exclude
 from graphify.auto.guard import evaluate_tool_guard, observe_tool_usage
 from graphify.auto.guardrails import evaluate_repo, is_code_extension
-from graphify.auto.models import AutoConfig, HookDecision, HostKind, NormalizedHookEvent
+from graphify.auto.models import AutoConfig, HookDecision, HostKind, NormalizedHookEvent, parse_host
+from graphify.auto.pending_delta import claim_pending_delta, record_pending_delta
 
 
 def _spawn_worker_stdlib(repo_root: str, reason: str) -> bool:
     """Spawn detached Tier 2 full-Python worker without importing graphify.auto.worker."""
     exe = resolve_real_python()
     cmd = [exe, "-m", "graphify.auto.worker", "--root", repo_root, "--reason", reason]
+    env = dict(os.environ)
+    existing_pp = env.get("PYTHONPATH", "")
+    pp_parts = [p for p in existing_pp.split(os.pathsep) if p]
+    if not pp_parts or os.path.abspath(pp_parts[0]) != os.path.abspath(_REPO_ROOT):
+        env["PYTHONPATH"] = os.pathsep.join([_REPO_ROOT, *pp_parts])
     kwargs: dict[str, Any] = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
         "close_fds": True,
+        "env": env,
     }
     if os.name == "nt":
         create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
@@ -239,7 +246,7 @@ def _handle_turn_start(
         if not seed_text:
             return HookDecision(kind="noop", reason="empty_seed")
         # Only mark seed_injected=True if the host actually delivers TurnStart injection
-        can_inject_turn = event.host == "antigravity" or config.cursor_prompt_context_injection
+        can_inject_turn = event.host != "cursor" or config.cursor_prompt_context_injection
         save_cursor(
             replace(
                 base_cursor,
@@ -280,6 +287,16 @@ def _handle_turn_start(
     )
     if not delta_text:
         return HookDecision(kind="noop", revision=rev, reason="empty_delta")
+    if event.host == "cursor" and not config.cursor_prompt_context_injection:
+        # beforeSubmitPrompt cannot carry context: stash the range for turn_context to claim once.
+        record_pending_delta(
+            repo_root,
+            event.host,
+            from_rev=cursor.last_seen_revision,
+            to_rev=rev,
+            epoch_id=epoch_id,
+            epoch_mismatch=epoch_mismatch,
+        )
     return HookDecision(kind="inject_delta", text=delta_text, revision=rev, reason="turn_delta")
 
 
@@ -317,8 +334,7 @@ def _parse_cli_args(argv: list[str]) -> tuple[HostKind, str, bool]:
     while i < len(argv):
         tok = argv[i]
         if tok == "--host" and i + 1 < len(argv):
-            val = argv[i + 1].strip().lower()
-            host = "cursor" if val == "cursor" else "antigravity"
+            host = parse_host(argv[i + 1])
             i += 2
         elif tok == "--event" and i + 1 < len(argv):
             raw_event = argv[i + 1].strip()
@@ -331,8 +347,31 @@ def _parse_cli_args(argv: list[str]) -> tuple[HostKind, str, bool]:
     return host, raw_event, self_check
 
 
+def _flag_value(argv: list[str], flag: str) -> str | None:
+    for i, tok in enumerate(argv):
+        if tok == flag and i + 1 < len(argv):
+            return argv[i + 1]
+        if tok.startswith(flag + "="):
+            return tok.split("=", 1)[1]
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    if args and args[0].strip().lower() == "delta":
+        rest = args[1:]
+        workspace = _flag_value(rest, "--workspace") or os.getcwd()
+        host_raw = _flag_value(rest, "--host") or "cursor"
+        if hasattr(sys.stdout, "reconfigure"):
+            try:
+                sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+        text = claim_pending_delta(workspace, host_raw)
+        if text:
+            sys.stdout.write(text + "\n")
+        return 0
+
     host, raw_event, self_check = _parse_cli_args(args)
 
     if self_check:

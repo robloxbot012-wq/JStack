@@ -3,7 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-HostKind = Literal["antigravity", "cursor"]
+HostKind = Literal["antigravity", "cursor", "claude", "codex"]
+HOST_KINDS: tuple[HostKind, ...] = ("antigravity", "cursor", "claude", "codex")
 EventKind = Literal[
     "session_start",
     "turn_start",
@@ -21,6 +22,15 @@ EligibilityStatus = Literal[
     "ineligible_opt_out",
     "ineligible_oversized",
 ]
+
+
+def parse_host(raw: str | None) -> HostKind:
+    """Map a --host value to a HostKind; anything unknown stays on the Antigravity default."""
+    val = (raw or "").strip().lower()
+    for host in HOST_KINDS:
+        if val == host:
+            return host
+    return "antigravity"
 
 
 def estimate_tokens(text: str) -> int:
@@ -124,11 +134,9 @@ class SessionCursor:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SessionCursor:
-        host_raw = str(data.get("host") or "antigravity")
-        host: HostKind = "cursor" if host_raw == "cursor" else "antigravity"
         return cls(
             schema_version=int(data.get("schema_version") or 1),
-            host=host,
+            host=parse_host(str(data.get("host") or "antigravity")),
             conversation_id=str(data.get("conversation_id") or "default"),
             project_id=str(data.get("project_id") or ""),
             repo_root=str(data.get("repo_root") or ""),
