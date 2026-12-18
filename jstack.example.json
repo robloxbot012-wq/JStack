@@ -1,0 +1,20 @@
+{
+  "node": "C:\\EXAMPLE\\node\\node.exe",
+  "python": "C:\\EXAMPLE\\python\\python.exe",
+  "localAide": {
+    "stateDir": "C:\\EXAMPLE\\local-aide\\state",
+    "model": "qwen4-35b-a3b:iq4xs",
+    "lanHosts": ["127.0.0.1", "192.0.2.10"],
+    "tailscaleHost": "100.64.0.1",
+    "ports": { "router": 11434, "monitor": 11435, "engine": 11436, "canary": 11438 },
+    "loraDir": "A:\\EXAMPLE\\qwen4-lora",
+    "sshKey": "C:\\EXAMPLE\\.ssh\\id_ed25519_example",
+    "modelBlobsDir": "C:\\EXAMPLE\\.ollama\\models\\blobs"
+  },
+  "hosts": {
+    "antigravity": { "home": "C:\\EXAMPLE\\.gemini" },
+    "cursor": { "home": "C:\\EXAMPLE\\.cursor" },
+    "claude": { "home": "C:\\EXAMPLE\\.claude" },
+    "codex": { "home": "C:\\EXAMPLE\\.codex" }
+  }
+}

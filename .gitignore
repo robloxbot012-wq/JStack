@@ -27,3 +27,7 @@
 Thumbs.db
 *.tmp
 *.bak
+
+# Machine-specific config (see jstack.example.json, engine-config.example.json)
+jstack.local.json
+local-aide/engine/engine-config.json
