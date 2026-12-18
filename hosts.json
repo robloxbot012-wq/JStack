@@ -183,7 +183,7 @@
     {
       "id": "codex",
       "dest": {
-        "skills": "{home}/../.agents/skills",
+        "skills": "{home}/skills",
         "agents": "{home}/agents",
         "agentFormat": "toml",
         "rules": { "kind": "block", "path": "{home}/AGENTS.md" },
@@ -222,7 +222,7 @@
       "env": { "LOCAL_AIDE_PLATFORM": "codex", "LOCAL_AIDE_STATE_DIR": "{localAide.stateDir}" },
       "features": {
         "local_aide_mcp": { "fidelity": "identical", "via": "config.toml [mcp_servers.local-aide]", "source": "Codex docs", "verified": true },
-        "skills": { "fidelity": "identical", "via": "~/.agents/skills", "source": "Codex docs", "verified": false },
+        "skills": { "fidelity": "identical", "via": "~/.codex/skills (isolated from ~/.agents/skills so Antigravity/Cursor never duplicate Codex skills)", "source": "Codex docs; Antigravity duplicate observed live", "verified": false },
         "rules": { "fidelity": "identical", "via": "~/.codex/AGENTS.md jstack block", "source": "Codex docs", "verified": true },
         "agents": { "fidelity": "close", "via": "~/.codex/agents/*.toml developer_instructions", "source": "unconfirmed format", "verified": false },
         "ask_ui": { "fidelity": "impossible", "via": "plain-text question, then stop", "source": "no question tool", "verified": true },

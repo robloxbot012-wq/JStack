@@ -43,7 +43,7 @@ Standalone `/poteto-mode`, `/grill-me`, `/arena`, and `/plan` remain unchanged.
 
 ## Stage 1: Activate `/poteto-mode` (First)
 
-1. Read `../poteto-mode/SKILL.md` (sibling inside JStack) in full before doing anything else. (Fallback locations: `~/.gemini/config/plugins/jstack/skills/poteto-mode/SKILL.md`, `~/.cursor/skills/poteto-mode/SKILL.md`, `~/.claude/skills/poteto-mode/SKILL.md`, or `~/.agents/skills/poteto-mode/SKILL.md`.)
+1. Read `../poteto-mode/SKILL.md` (sibling inside JStack) in full before doing anything else. (Fallback locations: `~/.gemini/config/plugins/jstack/skills/poteto-mode/SKILL.md`, `~/.cursor/skills/poteto-mode/SKILL.md`, `~/.claude/skills/poteto-mode/SKILL.md`, or `~/.codex/skills/poteto-mode/SKILL.md`.)
 2. Adopt Poteto mode for the entire `/newproject` session: its Non-negotiables,
    Principles (read each leaf `principle-*` skill you apply before citing it),
    Autonomy rules, Subagents kickoff rule, and concise writing style.
