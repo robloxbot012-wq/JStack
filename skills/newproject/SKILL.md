@@ -45,7 +45,7 @@ Standalone `/poteto-mode`, `/grill-me`, `/arena`, and `/plan` remain unchanged.
 
 1. Read `../poteto-mode/SKILL.md` (sibling inside JStack) in full before doing anything else. (Fallback locations: `~/.gemini/config/plugins/jstack/skills/poteto-mode/SKILL.md`, `~/.cursor/skills/poteto-mode/SKILL.md`, `~/.claude/skills/poteto-mode/SKILL.md`, or `~/.codex/skills/poteto-mode/SKILL.md`.)
 2. Adopt Poteto mode for the entire `/newproject` session: its Non-negotiables,
-   Principles (read each leaf `principle-*` skill you apply before citing it),
+   Principles (use the inline Principles index directly; leaf reads optional),
    Autonomy rules, Subagents kickoff rule, and concise writing style.
 3. Open a progress checklist ({{TODO_TOOL}}):
    - `Activate Poteto mode` (`in_progress`)
@@ -119,7 +119,7 @@ Read `../arena/SKILL.md` (sibling inside JStack) in full.
    - Derive 3–6 concrete, gradeable rubric criteria for this project (kept for judging; candidates see only the grounding contract and task).
    - Assign isolated output paths under the temp/scratch directory (`candidate-1.md`, `candidate-2.md`, `candidate-3.md`, or separate git worktrees if prototyping runnable code).
 2. **Phase B (Fan out — same turn):**
-   - Spawn all N parallel candidates (default 3) via {{SUBAGENT_TOOL}} ({{BG_FLAG}}) using `poteto-agent` when supported, picking models from `arena runners` in `~/.cursor/rules/pstack-models.mdc` (default `claude-fable-5-2-high`, `claude-opus-5-5-high-fast`, `gemini-4-neon-xhigh`).
+   - Spawn all N parallel candidates (default 3) via {{SUBAGENT_TOOL}} ({{BG_FLAG}}) using `TypeName: "poteto-agent"` (or `"self"`) with `Model: "inherit"` (or distinct host-supported models).
    - **Mandatory line 1 of every subagent prompt:**
      `Read <abs-path-to-poteto-mode-dir>/worker.md before anything else.`
      Include the absolute path to `poteto-mode/SKILL.md`, the grounding contract path, and the candidate's dedicated output path.
@@ -143,7 +143,7 @@ Mark `Run Arena and Plan research simultaneously` done and
 
 Once all Arena candidates complete (proceed with N-1 and note any dropout):
 
-1. **Arena Phase C (Cross-judge):** Spawn one read-only judge subagent via {{SUBAGENT_TOOL}} (using `arena cross-judge pool` from `~/.cursor/rules/pstack-models.mdc`) to score each candidate by path label against every rubric criterion and recommend a base.
+1. **Arena Phase C (Cross-judge):** Spawn one read-only judge subagent via {{SUBAGENT_TOOL}} (`TypeName: "research"`, `Model: "inherit"`) to score each candidate by path label against every rubric criterion and recommend a base.
 2. **Arena Phase D (Pick a base):** Read every candidate end to end, score criterion by criterion against the rubric, compare with the cross-judge, and pick the base a future maintainer can extend most cleanly without breaking invariants.
 3. **Arena Phase E (Graft):** Walk each losing candidate once more for the 1–2 strongest ideas worth porting. Fold grafts into the chosen base coherently from first principles (do not paste mechanically). Note consensus if candidates converged; if they wildly diverged due to under-specification, clarify the missing branch with the user ({{ASK_TOOL}}) before locking the plan.
 4. **Emit the Final Plan using the Host's Native Plan Flow:**

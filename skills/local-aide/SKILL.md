@@ -62,7 +62,14 @@ description: Full reference manual for local-aide MCP tools, /swarm Stage 1-2 ro
 - **Quiet Hours**: `00:30-06:00 Asia/Shanghai`. Local models are **disabled**.
 - **Behavior**: During lockouts, all calls automatically route to cloud. Do not attempt to force local execution.
 
-## 4. Troubleshooting
+## 4. Training Pipeline & Auto-Cleanup Safeguards
+- **Promoted Parity**: Resumes only from `active-model.json` + `promoted.ok` + PEFT shape parity (ignores stale `adapters/latest.txt`).
+- **Isolated Eval & Hard AA Gate**: `run-training.ps1` exports and evaluates candidates on isolated `127.0.0.1:11439` native Ollama (rejecting `*-llama-router`) via 88-probe side-by-side AA non-regression (`probe_grader.py`), keeping `OLLAMA_HOST` isolated and failing closed on `EvalInfraError`.
+- **Rebrand & Auto-Cleanup**: Promotions overwrite `qwen4-35b-a3b:iq4xs` and remove non-live tags; post-run cleanup (`cleanup-storage.ps1` + `dataset_stream.py`) deletes `round_tmp`, `hf-cache\{datasets,hub,xet}`, `train.jsonl`, `holdout.jsonl`, rejected adapters (`keep_rejected_count: 0`), and old promoted adapters (`keep_promoted_peft_count: 1`). Frozen eval sets (`test_v2.jsonl`, `audit_test.jsonl`, `test_hashes.json`) and `gold.jsonl` are preserved unless explicitly removed.
+- **Engine Handoff & Rejection Circuit**: `switch-engine.mjs --ensure` reloads on digest drift and honors `run-lock.json` / active training state; 3 consecutive rejections pause continuous mode (`paused_rejections`), blocking `AutoResume` and showing amber/red status on Monitor.
+- **Deploy & Parity**: Use `training-staging/deploy-training.ps1` (excludes `engine/engine-config.json`) and `node scripts/verify-training-parity.mjs`.
+
+## 5. Troubleshooting
 - **Stalls**: If `local_analyze` hangs, check `{{LOCAL_AIDE_STATE_DIR}}\usage.log`.
 - **Graph Stale**: Run `graphify-auto-update.ps1 -Mode update-if-stale` after major edits.
 - **Opt-out**: Use `/local-aide` to disable local-aide for the current session.
